@@ -1,5 +1,7 @@
 package com.myAllVideoBrowser.util.site_adapters
 
+import com.myAllVideoBrowser.util.web.BrowserBridgeContract
+
 /**
  * Rule34Video 过滤器面板的"打开状态"探针（站点定向、只读）。
  *
@@ -19,7 +21,7 @@ package com.myAllVideoBrowser.util.site_adapters
 object Rule34FilterPanelProbe {
 
     /** 与 [FilterPanelStateBridge] 的注册名一致。 */
-    const val BRIDGE_NAME = "SurfSaveFilterPanel"
+    const val BRIDGE_NAME = BrowserBridgeContract.PANEL_ALIAS
 
     /** 页面侧状态重新上报（切回标签/回到前台时由原生调用）。 */
     const val REEVALUATE_SCRIPT: String =
@@ -32,6 +34,14 @@ object Rule34FilterPanelProbe {
             return;
           }
           var bridge = window.$BRIDGE_NAME;
+          function reportPanel(open) {
+            var inbox = window['${BrowserBridgeContract.BRIDGE}'];
+            if (inbox && typeof inbox.postMessage === 'function') {
+              inbox.postMessage(${BrowserBridgeContract.VERSION}, '${BrowserBridgeContract.PANEL}', String(open));
+            } else {
+              bridge.setFilterPanelOpen(open);
+            }
+          }
           if (!bridge) {
             return;
           }
@@ -151,7 +161,7 @@ object Rule34FilterPanelProbe {
             }
             active = next;
             try {
-              bridge.setFilterPanelOpen(next);
+              reportPanel(next);
             } catch (e) {
             }
           }
@@ -179,7 +189,7 @@ object Rule34FilterPanelProbe {
           window.addEventListener('pagehide', function() {
             active = false;
             try {
-              bridge.setFilterPanelOpen(false);
+              reportPanel(false);
             } catch (e) {
             }
           });

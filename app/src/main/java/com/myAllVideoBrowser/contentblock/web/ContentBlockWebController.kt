@@ -1,5 +1,6 @@
 package com.myAllVideoBrowser.contentblock.web
 
+import com.myAllVideoBrowser.util.web.BrowserBridgeContract
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.webkit.ScriptHandler
@@ -31,13 +32,14 @@ class ContentBlockWebController @Inject constructor(
 ) {
     private var attachedWebView = WeakReference<WebView>(null)
     private var documentStartHandler: ScriptHandler? = null
+    private var bridge: ContentBlockJavaScriptBridge? = null
     private var statusCollectionJob: Job? = null
 
     fun attach(webView: WebView) {
         detach()
         attachedWebView = WeakReference(webView)
         webView.addJavascriptInterface(
-            ContentBlockJavaScriptBridge(manager, scriptletRegistry),
+            ContentBlockJavaScriptBridge(manager, scriptletRegistry).also { bridge = it },
             BRIDGE_NAME
         )
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -67,6 +69,7 @@ class ContentBlockWebController @Inject constructor(
             }
         }
         webView.post {
+            if (attachedWebView.get() !== webView) return@post
             if (manager.state.value.status in COSMETIC_READY_STATUSES) {
                 forceRefreshCurrentDocument(webView)
             } else if (!manager.isEnabled()) {
@@ -113,12 +116,14 @@ class ContentBlockWebController @Inject constructor(
             runCatching { documentStartHandler?.remove() }
         }
         documentStartHandler = null
+        bridge?.close()
+        bridge = null
         runCatching { webView?.removeJavascriptInterface(BRIDGE_NAME) }
         attachedWebView.clear()
     }
 
     companion object {
-        const val BRIDGE_NAME = "SurfSaveContentBlockBridge"
+        const val BRIDGE_NAME = BrowserBridgeContract.CONTENT_BLOCK
         private const val HIDDEN_ATTRIBUTE = "data-surfsave-content-block-hidden"
         private const val CONCEALED_ATTRIBUTE = "data-surfsave-content-block-concealed"
         private const val COMPACTED_ATTRIBUTE = "data-surfsave-content-block-compacted"
@@ -129,6 +134,8 @@ class ContentBlockWebController @Inject constructor(
               'use strict';
               const bridge = window.$BRIDGE_NAME;
               if (!bridge || !location || !/^https?:$/.test(location.protocol)) return false;
+              if (typeof bridge.protocolVersion === 'function' &&
+                  bridge.protocolVersion() !== ${BrowserBridgeContract.VERSION}) return false;
               const pageUrl = location.href.split('#')[0];
               const documentToken = (() => {
                 try {
@@ -958,6 +965,17 @@ internal class ContentBlockJavaScriptBridge private constructor(
         testMarker: Unit = Unit
     ) : this(isActive, cosmeticProvider, dynamicProvider, scriptletProvider)
 
+    private var closed = false
+
+    @JavascriptInterface
+    fun protocolVersion() = BrowserBridgeContract.VERSION
+
+    @Synchronized
+    fun close() {
+        closed = true
+        documentStates.clear()
+    }
+
     private val totalDynamicCalls = AtomicInteger(0)
     private val documentStates = LinkedHashMap<String, DocumentState>(
         MAX_DOCUMENT_STATES,
@@ -968,6 +986,7 @@ internal class ContentBlockJavaScriptBridge private constructor(
     @JavascriptInterface
     @Synchronized
     fun bootstrap(pageUrl: String, documentToken: String): String {
+        if (closed) return JSON.encodeToString(BootstrapPayload(active = false))
         val normalizedToken = normalizeDocumentToken(documentToken)
             ?: return JSON.encodeToString(BootstrapPayload(active = false))
         val normalized = normalizePageUrl(pageUrl)
@@ -1018,6 +1037,7 @@ internal class ContentBlockJavaScriptBridge private constructor(
         classesJson: String,
         idsJson: String
     ): String {
+        if (closed) return EMPTY_LIST_JSON
         val normalized = normalizePageUrl(pageUrl) ?: return EMPTY_LIST_JSON
         val normalizedToken = normalizeDocumentToken(documentToken) ?: return EMPTY_LIST_JSON
         val documentState = documentStates[normalizedToken] ?: return EMPTY_LIST_JSON
@@ -1128,7 +1148,7 @@ internal class ContentBlockJavaScriptBridge private constructor(
     private data class TrustedAction(val name: String, val argument: String)
 
     companion object {
-        private const val MAX_PAGE_URL_LENGTH = 4_096
+        private const val MAX_PAGE_URL_LENGTH = BrowserBridgeContract.MAX_PAGE_URL
         private const val MIN_DOCUMENT_TOKEN_LENGTH = 8
         private const val MAX_DOCUMENT_TOKEN_LENGTH = 128
         private const val MAX_DOCUMENT_STATES = 32
@@ -1138,7 +1158,7 @@ internal class ContentBlockJavaScriptBridge private constructor(
         private const val MAX_DYNAMIC_SELECTORS = 512
         private const val MAX_DYNAMIC_NAMES = 500
         private const val MAX_DYNAMIC_NAME_LENGTH = 128
-        private const val MAX_DYNAMIC_JSON_CHARS = 64 * 1024
+        private const val MAX_DYNAMIC_JSON_CHARS = BrowserBridgeContract.MAX_DYNAMIC_NAMES_JSON
         private const val MAX_DYNAMIC_CALLS_PER_PAGE = 6
         private const val MAX_DYNAMIC_CALLS_PER_CONTROLLER = 24
         private const val MAX_CSS_CHARS = 64 * 1024

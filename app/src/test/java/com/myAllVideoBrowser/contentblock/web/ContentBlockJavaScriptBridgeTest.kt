@@ -276,6 +276,17 @@ class ContentBlockJavaScriptBridgeTest {
         assertTrue(script.contains("element.querySelectorAll(interactiveSelector).length >= 3"))
     }
 
+    @Test fun detachedContentBridgeCannotReuseAnOldDocumentOrBootstrapAnotherOne() {
+        val bridge = bridge(CosmeticResources(), emptyList())
+        val page = "https://example.org/"
+        assertEquals(com.myAllVideoBrowser.util.web.BrowserBridgeContract.VERSION, bridge.protocolVersion())
+        bridge.bootstrap(page, DOCUMENT_TOKEN)
+        bridge.close()
+        assertEquals("[]", bridge.dynamic(page, DOCUMENT_TOKEN, "[\"a\"]", "[]"))
+        val payload = Json.parseToJsonElement(bridge.bootstrap(page, DOCUMENT_TOKEN)).jsonObject
+        assertEquals("false", payload["active"]?.jsonPrimitive?.content)
+    }
+
     private fun bridge(
         resources: CosmeticResources,
         scriptlets: List<TrustedScriptletInvocation>

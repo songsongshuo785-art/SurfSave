@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.util.telegram
+package com.myAllVideoBrowser.util.media.adapters.telegram
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element

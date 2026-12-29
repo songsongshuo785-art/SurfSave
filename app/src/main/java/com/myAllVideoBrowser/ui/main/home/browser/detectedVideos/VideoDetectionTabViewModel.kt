@@ -35,6 +35,7 @@ import com.myAllVideoBrowser.util.contentLengthOrUnknown
 import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
 import com.myAllVideoBrowser.util.media.ContentType
 import com.myAllVideoBrowser.util.media.DownloadStrategy
+import com.myAllVideoBrowser.util.media.adapters.telegram.TelegramPostResolution
 import com.myAllVideoBrowser.util.network.BrowserUserAgent
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.myAllVideoBrowser.util.scheduler.BaseSchedulers
@@ -42,7 +43,6 @@ import com.myAllVideoBrowser.util.site_adapters.SiteAdapterAttachment
 import com.myAllVideoBrowser.util.site_adapters.SiteAdapterAttachmentPolicy
 import com.myAllVideoBrowser.util.site_adapters.SiteAdapterCandidate
 import com.myAllVideoBrowser.util.site_adapters.SiteAdapterFormatMerge
-import com.myAllVideoBrowser.util.telegram.TelegramPostResolution
 import io.reactivex.rxjava3.disposables.Disposable
 import java.net.HttpCookie
 import java.net.URI

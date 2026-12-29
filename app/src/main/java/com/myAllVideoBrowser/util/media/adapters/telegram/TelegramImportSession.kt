@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.util.telegram
+package com.myAllVideoBrowser.util.media.adapters.telegram
 
 class TelegramImportSession(autoOpenRequested: Boolean) {
     class ResolutionToken internal constructor(

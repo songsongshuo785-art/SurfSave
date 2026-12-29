@@ -9,17 +9,16 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
-import com.google.android.material.bottomsheet.BottomSheetBehavior
 import androidx.activity.addCallback
-import androidx.fragment.app.FragmentManager
 import androidx.databinding.Observable
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.myAllVideoBrowser.R
 import com.myAllVideoBrowser.databinding.FragmentDetectedVideosTabBinding
-import com.myAllVideoBrowser.util.PlaylistExtractor
 import com.myAllVideoBrowser.ui.component.adapter.DownloadTabListener
 import com.myAllVideoBrowser.ui.component.adapter.ImageInfoAdapter
 import com.myAllVideoBrowser.ui.component.adapter.VideoInfoAdapter
@@ -27,12 +26,13 @@ import com.myAllVideoBrowser.ui.main.base.BaseFragment
 import com.myAllVideoBrowser.ui.main.home.MainActivity
 import com.myAllVideoBrowser.ui.main.progress.WrapContentLinearLayoutManager
 import com.myAllVideoBrowser.util.AppUtil
-import com.myAllVideoBrowser.util.telegram.TelegramPostUrl
+import com.myAllVideoBrowser.util.PlaylistExtractor
+import com.myAllVideoBrowser.util.media.adapters.telegram.TelegramPostUrl
+import java.net.URI
+import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URI
-import javax.inject.Inject
 
 class DetectedVideosTabFragment : BaseFragment(), DetectedMediaPanelRegistry.Panel {
     var detectedVideosTabViewModel: VideoDetectionTabViewModel? = null

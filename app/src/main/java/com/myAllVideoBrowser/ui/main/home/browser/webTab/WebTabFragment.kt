@@ -25,7 +25,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -45,25 +44,14 @@ import androidx.core.net.toUri
 import androidx.core.widget.TextViewCompat
 import androidx.databinding.Observable
 import androidx.fragment.app.FragmentContainerView
-import androidx.fragment.app.FragmentTransaction
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
-import androidx.webkit.ScriptHandler
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
-import com.google.android.gms.tasks.Task
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
-import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.nl.languageid.LanguageIdentification
-import com.google.mlkit.nl.languageid.LanguageIdentifier
-import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.Translator
-import com.google.mlkit.nl.translate.TranslatorOptions
 import com.myAllVideoBrowser.R
 import com.myAllVideoBrowser.contentblock.ContentBlockCoordinator
 import com.myAllVideoBrowser.contentblock.web.ContentBlockWebController
@@ -123,37 +111,33 @@ import com.myAllVideoBrowser.util.RestoredHistoryFacts
 import com.myAllVideoBrowser.util.SiteDataCleaner
 import com.myAllVideoBrowser.util.SiteOrigin
 import com.myAllVideoBrowser.util.VideoFormatUi
-import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
 import com.myAllVideoBrowser.util.media.ContentType
 import com.myAllVideoBrowser.util.media.MediaSelection
+import com.myAllVideoBrowser.util.media.adapters.kvs.KvsAttachmentSession
+import com.myAllVideoBrowser.util.media.adapters.kvs.KvsFlashvarsAdapter
+import com.myAllVideoBrowser.util.media.adapters.telegram.TelegramImportSession
+import com.myAllVideoBrowser.util.media.adapters.telegram.TelegramPostResolver
+import com.myAllVideoBrowser.util.media.adapters.telegram.TelegramPostUrl
 import com.myAllVideoBrowser.util.network.BrowserUserAgent
 import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
-import com.myAllVideoBrowser.util.site_adapters.FilterPanelStateBridge
-import com.myAllVideoBrowser.util.site_adapters.KvsFlashvarsAdapter
 import com.myAllVideoBrowser.util.site_adapters.Rule34FilterPanelProbe
 import com.myAllVideoBrowser.util.site_adapters.SiteScrollGesturePolicy
-import com.myAllVideoBrowser.util.telegram.TelegramImportSession
-import com.myAllVideoBrowser.util.telegram.TelegramPostResolver
-import com.myAllVideoBrowser.util.telegram.TelegramPostUrl
-import java.util.LinkedHashMap
+import com.myAllVideoBrowser.util.web.BrowserBridgeContract
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
 
 class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
@@ -161,165 +145,8 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
     companion object {
         fun newInstance() = WebTabFragment()
 
-        private const val MAX_PAGE_TRANSLATION_NODES = 96
-        private const val MAX_PAGE_TRANSLATION_CHARACTERS = 16_000
-        private const val MAX_SINGLE_TRANSLATION_NODE_CHARACTERS = 16_000
-        private const val MAX_PAGE_TRANSLATION_CACHE_ENTRIES = 256
-        private const val MAX_PAGE_NODE_LANGUAGE_CACHE_ENTRIES = 512
-        private const val MAX_CACHED_TRANSLATION_TEXT_LENGTH = 4_000
-        private const val MAX_LANGUAGE_SAMPLE_LENGTH = 4_000
-        private const val MAX_NODE_LANGUAGE_SAMPLE_LENGTH = 1_200
-        private const val TRANSLATION_BRIDGE_NAME = "SuperXTranslationBridge"
-        private const val TRANSLATION_MUTATION_DEBOUNCE_MS = 200L
         private const val TRANSLATION_START_DEBOUNCE_MS = 250L
         private const val MIN_AUTO_TRANSLATION_INTERVAL_MS = 2_000L
-        private const val MEDIA_PROBE_BRIDGE_NAME = "SuperXMediaProbe"
-        private const val MAX_MEDIA_PROBE_PAYLOAD_LENGTH = 8_192
-        private const val MAX_PAGE_MEDIA_METADATA_PAYLOAD_LENGTH = 16_384
-        private const val MAX_KVS_FLASHVARS_PAYLOAD_LENGTH = 32_768
-        private const val MEDIA_PROBE_THROTTLE_MS = 4_000L
-        private val IMAGE_SCAN_SCRIPT = """
-            (function() {
-                try {
-                    var bridge = window['$MEDIA_PROBE_BRIDGE_NAME'];
-                    if (!bridge || typeof bridge.onMediaEvent !== 'function') return;
-                    if (typeof window.__superxImageScanRun === 'function') {
-                        window.__superxImageScanRun();
-                        return;
-                    }
-
-                    var seen = {};
-                    var sent = 0;
-                    var maxImagesPerRun = 240;
-                    var minimumSize = 120;
-
-                    function absoluteUrl(raw) {
-                        try { return new URL(String(raw || ''), document.baseURI || location.href).href; }
-                        catch (e) { return ''; }
-                    }
-
-                    function extension(url) {
-                        var clean = String(url || '').split('#')[0].split('?')[0].toLowerCase();
-                        var dot = clean.lastIndexOf('.');
-                        if (dot < 0) return '';
-                        var value = clean.substring(dot + 1);
-                        return value.length >= 2 && value.length <= 5 ? value : '';
-                    }
-
-                    function contentTypeFor(url) {
-                        var ext = extension(url);
-                        if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
-                        if (ext === 'svg') return 'image/svg+xml';
-                        return ext ? 'image/' + ext : 'image/*';
-                    }
-
-                    function emit(raw, title, width, height, allowUnknownSize) {
-                        if (sent >= maxImagesPerRun) return;
-                        var url = absoluteUrl(raw);
-                        if (!/^https?:\/\//i.test(url) || seen[url]) return;
-                        width = Number(width || 0);
-                        height = Number(height || 0);
-                        if ((width > 0 && width < minimumSize) || (height > 0 && height < minimumSize)) return;
-                        if (width === 0 && height === 0 && !allowUnknownSize) return;
-                        seen[url] = true;
-                        try {
-                            bridge.onMediaEvent(JSON.stringify({
-                                kind: 'image-scan',
-                                url: url,
-                                pageUrl: location.href,
-                                method: 'GET',
-                                contentType: contentTypeFor(url),
-                                title: String(title || document.title || '').substring(0, 200),
-                                width: width,
-                                height: height
-                            }));
-                            sent++;
-                        } catch (e) {}
-                    }
-
-                    function addImageCandidate(candidates, raw, allowUnknownSize) {
-                        if (raw) candidates.push({ value: raw, allowUnknownSize: allowUnknownSize });
-                    }
-
-                    function scanImage(image) {
-                        if (!image || sent >= maxImagesPerRun) return;
-                        var candidates = [];
-                        addImageCandidate(candidates, image.currentSrc, false);
-                        addImageCandidate(candidates, image.src, false);
-                        addImageCandidate(candidates, image.getAttribute('data-src'), true);
-                        addImageCandidate(candidates, image.getAttribute('data-original'), true);
-                        addImageCandidate(candidates, image.getAttribute('data-lazy-src'), true);
-                        addImageCandidate(candidates, image.getAttribute('data-url'), true);
-                        var srcset = image.getAttribute('srcset');
-                        if (srcset) {
-                            var srcsetItems = srcset.split(',');
-                            for (var srcsetIndex = 0; srcsetIndex < srcsetItems.length; srcsetIndex++) {
-                                addImageCandidate(candidates, srcsetItems[srcsetIndex].trim().split(/\s+/)[0], false);
-                            }
-                        }
-                        var width = image.naturalWidth || image.width || Number(image.getAttribute('width') || 0);
-                        var height = image.naturalHeight || image.height || Number(image.getAttribute('height') || 0);
-                        var title = image.alt || image.title || document.title || '';
-                        for (var index = 0; index < candidates.length && sent < maxImagesPerRun; index++) {
-                            emit(candidates[index].value, title, width, height, candidates[index].allowUnknownSize);
-                        }
-                    }
-
-                    function scanBackground(node, pseudo) {
-                        if (!node || sent >= maxImagesPerRun) return;
-                        var style = null;
-                        try { style = window.getComputedStyle(node, pseudo || null); } catch (e) {}
-                        var background = style && style.backgroundImage ? style.backgroundImage : '';
-                        if (!background || background === 'none') return;
-                        var bounds = node.getBoundingClientRect ? node.getBoundingClientRect() : { width: 0, height: 0 };
-                        var matcher = /url\(\s*(['"]?)(.*?)\1\s*\)/g;
-                        var match;
-                        while ((match = matcher.exec(background)) !== null && sent < maxImagesPerRun) {
-                            emit(match[2], node.getAttribute('aria-label') || node.title || document.title || '',
-                                bounds.width, bounds.height, false);
-                        }
-                    }
-
-                    function scanDocument() {
-                        var images = document.images || [];
-                        for (var imageIndex = 0; imageIndex < images.length && sent < maxImagesPerRun; imageIndex++) {
-                            scanImage(images[imageIndex]);
-                        }
-
-                        var elements = document.querySelectorAll ? document.querySelectorAll('*') : [];
-                        var elementLimit = Math.min(elements.length, 800);
-                        for (var elementIndex = 0; elementIndex < elementLimit && sent < maxImagesPerRun; elementIndex++) {
-                            var node = elements[elementIndex];
-                            if (node.tagName && node.tagName.toLowerCase() !== 'img') {
-                                scanBackground(node, null);
-                                scanBackground(node, '::before');
-                                scanBackground(node, '::after');
-                            }
-                            var dataBackground = node.getAttribute && (
-                                node.getAttribute('data-background') ||
-                                node.getAttribute('data-bg') ||
-                                node.getAttribute('data-bg-src')
-                            );
-                            if (dataBackground) {
-                                var bounds = node.getBoundingClientRect ? node.getBoundingClientRect() : { width: 0, height: 0 };
-                                emit(dataBackground, node.getAttribute('aria-label') || node.title || document.title || '',
-                                    bounds.width, bounds.height, true);
-                            }
-                        }
-                    }
-
-                    // This entry point is intentionally manual. Each tap starts
-                    // a fresh bounded scan instead of installing a page-lifetime
-                    // MutationObserver or exhausting the cap permanently.
-                    window.__superxImageScanRun = function() {
-                        seen = {};
-                        sent = 0;
-                        scanDocument();
-                    };
-                    window.__superxImageScanRun();
-                } catch (e) {}
-            })();
-        """.trimIndent()
         private val PLAYER_RECOVERY_DELAYS_MS = longArrayOf(1_500L, 3_500L, 6_500L, 10_000L)
         private const val MENU_OPEN_LINK_CURRENT_WINDOW = 1001
         private const val MENU_OPEN_LINK_NEW_WINDOW = 1002
@@ -334,931 +161,6 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
         /** How long to wait before treating a restored but still empty document as a failure. */
         private const val RESTORED_PAGE_RECOVERY_DELAY_MS = 2_500L
 
-        private val MEDIA_PROBE_SCRIPT = """
-            (function() {
-                ${WebViewMediaController.installPauseListenerScript}
-
-                if (window.__superxMediaProbeInstalled) {
-                    return;
-                }
-
-                window.__superxMediaProbeInstalled = true;
-                var bridgeName = 'SuperXMediaProbe';
-                var recent = {};
-
-                function absoluteUrl(raw) {
-                    try {
-                        if (!raw) {
-                            return '';
-                        }
-                        if (typeof raw === 'object') {
-                            raw = raw.url || raw.href || String(raw);
-                        }
-                        raw = String(raw);
-                        if (!raw) {
-                            return '';
-                        }
-                        if (raw.indexOf('blob:') === 0) {
-                            return raw;
-                        }
-                        return new URL(raw, document.baseURI || location.href).href;
-                    } catch (e) {
-                        return '';
-                    }
-                }
-
-                function looksLikeMedia(url, contentType, manifestKind) {
-                    var cleanUrl = String(url || '').split('#')[0].toLowerCase();
-                    var type = String(contentType || '').toLowerCase();
-
-                    return manifestKind === 'hls' || manifestKind === 'dash' ||
-                        cleanUrl.indexOf('blob:') === 0 ||
-                        /\.(m3u8|mpd|mp4|m4v|webm|mov|flv|ts|m4s)(\?|${'$'})/.test(cleanUrl) ||
-                        type.indexOf('video') >= 0 ||
-                        type.indexOf('audio') >= 0 ||
-                        type.indexOf('mpegurl') >= 0 ||
-                        type.indexOf('dash') >= 0 ||
-                        type.indexOf('mp2t') >= 0 ||
-                        type.indexOf('mp4') >= 0;
-                }
-
-                function send(kind, rawUrl, extra) {
-                    try {
-                        var contentType = extra && extra.contentType ? extra.contentType : '';
-                        var manifestKind = extra && extra.manifestKind ? extra.manifestKind : '';
-                        var url = absoluteUrl(rawUrl);
-                        if (!looksLikeMedia(url, contentType, manifestKind)) {
-                            return;
-                        }
-
-                        var key = kind + '|' + url + '|' + contentType;
-                        var now = Date.now ? Date.now() : new Date().getTime();
-                        if (recent[key] && now - recent[key] < 2000) {
-                            return;
-                        }
-                        recent[key] = now;
-
-                        var bridge = window[bridgeName];
-                        if (!bridge || typeof bridge.onMediaEvent !== 'function') {
-                            return;
-                        }
-
-                        bridge.onMediaEvent(JSON.stringify({
-                            kind: kind,
-                            url: url,
-                            pageUrl: location.href,
-                            method: extra && extra.method ? extra.method : 'GET',
-                            status: extra && extra.status ? extra.status : 0,
-                            contentType: contentType,
-                            manifestKind: manifestKind
-                        }));
-                    } catch (e) {
-                    }
-                }
-
-                function inspectSmallTextBody(kind, url, method, contentType, text) {
-                    try {
-                        if (!text || text.length > 1000000) return;
-                        var normalized = String(text).replace(/^\uFEFF/, '').trim();
-                        var lower = normalized.substring(0, 4096).toLowerCase();
-                        var manifestKind = '';
-                        if (lower.indexOf('#extm3u') === 0) manifestKind = 'hls';
-                        else if (/<(?:[a-z0-9_-]+:)?mpd(?:\s|>)/i.test(lower)) manifestKind = 'dash';
-                        if (manifestKind) {
-                            send(kind + '-manifest', url, {
-                                method: method,
-                                contentType: contentType,
-                                manifestKind: manifestKind
-                            });
-                        }
-
-                        var unescaped = normalized.replace(/\\\//g, '/');
-                        var matches = unescaped.match(/https?:\/\/[^\s"'<>\\]+/g) || [];
-                        var seen = {};
-                        for (var index = 0; index < matches.length && index < 24; index++) {
-                            var candidate = matches[index].replace(/[),\]}]+$/, '');
-                            if (!seen[candidate] && looksLikeMedia(candidate, '', '')) {
-                                seen[candidate] = true;
-                                send(kind + '-body-url', candidate, { method: 'GET' });
-                            }
-                        }
-                    } catch (e) {
-                    }
-                }
-
-                function mayInspectResponseBody(response, contentType) {
-                    try {
-                        var type = String(contentType || '').toLowerCase();
-                        var length = parseInt(response.headers && response.headers.get('content-length') || '0', 10);
-                        if (length > 1000000) return false;
-                        return type.indexOf('text/') === 0 || type.indexOf('json') >= 0 ||
-                            type.indexOf('xml') >= 0 || type.indexOf('octet-stream') >= 0 ||
-                            type.indexOf('mpegurl') >= 0 || type.indexOf('dash') >= 0;
-                    } catch (e) {
-                        return false;
-                    }
-                }
-
-                function inspectResponseBody(kind, url, method, contentType, response) {
-                    try {
-                        var clone = response.clone();
-                        if (clone.body && clone.body.getReader && window.TextDecoder) {
-                            var reader = clone.body.getReader();
-                            var decoder = new TextDecoder('utf-8');
-                            var text = '';
-                            var bytesRead = 0;
-                            function finish() {
-                                inspectSmallTextBody(kind, url, method, contentType, text);
-                            }
-                            function pump() {
-                                reader.read().then(function(result) {
-                                    if (result.done) {
-                                        text += decoder.decode();
-                                        finish();
-                                        return;
-                                    }
-                                    bytesRead += result.value ? result.value.byteLength : 0;
-                                    if (bytesRead > 1000000) {
-                                        try { reader.cancel(); } catch (e) {}
-                                        finish();
-                                        return;
-                                    }
-                                    text += decoder.decode(result.value, { stream: true });
-                                    pump();
-                                }).catch(function() {});
-                            }
-                            pump();
-                            return;
-                        }
-
-                        var length = parseInt(response.headers && response.headers.get('content-length') || '0', 10);
-                        if (length > 0 && length <= 1000000) {
-                            clone.text().then(function(text) {
-                                inspectSmallTextBody(kind, url, method, contentType, text);
-                            }).catch(function() {});
-                        }
-                    } catch (e) {
-                    }
-                }
-
-                var originalFetch = window.fetch;
-                if (typeof originalFetch === 'function') {
-                    window.fetch = function(input, init) {
-                        var requestUrl = input && input.url ? input.url : input;
-                        var method = init && init.method ? init.method : (input && input.method ? input.method : 'GET');
-                        send('fetch', requestUrl, { method: method });
-
-                        return originalFetch.apply(this, arguments).then(function(response) {
-                            try {
-                                var responseContentType = response.headers ? (response.headers.get('content-type') || '') : '';
-                                send('fetch-response', response.url || requestUrl, {
-                                    method: method,
-                                    status: response.status || 0,
-                                    contentType: responseContentType
-                                });
-                                if (mayInspectResponseBody(response, responseContentType)) {
-                                    inspectResponseBody(
-                                        'fetch', response.url || requestUrl, method,
-                                        responseContentType, response
-                                    );
-                                }
-                            } catch (e) {
-                            }
-                            return response;
-                        });
-                    };
-                }
-
-                var OriginalXHR = window.XMLHttpRequest;
-                if (typeof OriginalXHR === 'function') {
-                    var originalOpen = OriginalXHR.prototype.open;
-                    var originalSend = OriginalXHR.prototype.send;
-
-                    OriginalXHR.prototype.open = function(method, url) {
-                        this.__superxMediaProbeMethod = method || 'GET';
-                        this.__superxMediaProbeUrl = url;
-                        return originalOpen.apply(this, arguments);
-                    };
-
-                    OriginalXHR.prototype.send = function() {
-                        var xhr = this;
-                        send('xhr', xhr.__superxMediaProbeUrl, { method: xhr.__superxMediaProbeMethod });
-
-                        function report() {
-                            try {
-                                send('xhr-response', xhr.responseURL || xhr.__superxMediaProbeUrl, {
-                                    method: xhr.__superxMediaProbeMethod,
-                                    status: xhr.status || 0,
-                                    contentType: xhr.getResponseHeader('content-type') || ''
-                                });
-                            } catch (e) {
-                            }
-                        }
-
-                        function inspectResponseText() {
-                            try {
-                                var text = '';
-                                if (xhr.responseType === 'json') {
-                                    text = JSON.stringify(xhr.response || {});
-                                } else if (!xhr.responseType || xhr.responseType === 'text') {
-                                    text = xhr.responseText || '';
-                                } else {
-                                    return;
-                                }
-                                inspectSmallTextBody(
-                                    'xhr', xhr.responseURL || xhr.__superxMediaProbeUrl,
-                                    xhr.__superxMediaProbeMethod,
-                                    xhr.getResponseHeader('content-type') || '',
-                                    text
-                                );
-                            } catch (e) {
-                            }
-                        }
-
-                        try {
-                            xhr.addEventListener('readystatechange', function() {
-                                if (xhr.readyState >= 2) {
-                                    report();
-                                }
-                            });
-                            xhr.addEventListener('load', function() {
-                                report();
-                                inspectResponseText();
-                            });
-                        } catch (e) {
-                        }
-
-                        return originalSend.apply(this, arguments);
-                    };
-                }
-
-                try {
-                    function reportPerformanceEntries(entries) {
-                        for (var index = 0; index < entries.length; index++) {
-                            send('performance-resource', entries[index].name, { method: 'GET' });
-                        }
-                    }
-                    if (window.PerformanceObserver) {
-                        var resourceObserver = new PerformanceObserver(function(list) {
-                            reportPerformanceEntries(list.getEntries());
-                        });
-                        resourceObserver.observe({ entryTypes: ['resource'] });
-                    }
-                    if (window.performance && performance.getEntriesByType) {
-                        reportPerformanceEntries(performance.getEntriesByType('resource'));
-                    }
-                } catch (e) {
-                }
-
-                if (window.URL && typeof window.URL.createObjectURL === 'function') {
-                    var originalCreateObjectURL = window.URL.createObjectURL;
-                    window.URL.createObjectURL = function(object) {
-                        var objectUrl = originalCreateObjectURL.apply(this, arguments);
-                        var type = '';
-                        try {
-                            type = object && object.type ? object.type : '';
-                            if (!type && window.MediaSource && object instanceof MediaSource) {
-                                type = 'mediasource';
-                            }
-                        } catch (e) {
-                        }
-                        send('blob-url', objectUrl, { contentType: type });
-                        return objectUrl;
-                    };
-                }
-
-                function reportMediaElement(element) {
-                    try {
-                        if (!element) {
-                            return;
-                        }
-                        if (element.currentSrc) {
-                            send('media-current-src', element.currentSrc, { contentType: element.type || '' });
-                        }
-                        if (element.src) {
-                            send('media-src', element.src, { contentType: element.type || '' });
-                        }
-                        var sources = element.querySelectorAll ? element.querySelectorAll('source[src]') : [];
-                        for (var i = 0; i < sources.length; i++) {
-                            send('media-source', sources[i].src, { contentType: sources[i].type || '' });
-                        }
-                    } catch (e) {
-                    }
-                }
-
-                try {
-                    if (window.HTMLMediaElement && HTMLMediaElement.prototype) {
-                        var srcDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
-                        if (srcDescriptor && srcDescriptor.set && srcDescriptor.get) {
-                            Object.defineProperty(HTMLMediaElement.prototype, 'src', {
-                                configurable: true,
-                                get: function() {
-                                    return srcDescriptor.get.call(this);
-                                },
-                                set: function(value) {
-                                    send('media-src-set', value, { contentType: this.type || '' });
-                                    return srcDescriptor.set.call(this, value);
-                                }
-                            });
-                        }
-                    }
-                } catch (e) {
-                }
-
-                function scanMediaElements() {
-                    try {
-                        var elements = document.querySelectorAll('video,audio');
-                        for (var i = 0; i < elements.length; i++) {
-                            reportMediaElement(elements[i]);
-                        }
-                    } catch (e) {
-                    }
-                }
-
-                try {
-                    var observer = new MutationObserver(function(mutations) {
-                        for (var i = 0; i < mutations.length; i++) {
-                            var mutation = mutations[i];
-                            if (mutation.type === 'attributes') {
-                                reportMediaElement(mutation.target);
-                            }
-                            for (var j = 0; j < mutation.addedNodes.length; j++) {
-                                var node = mutation.addedNodes[j];
-                                if (node && node.nodeType === 1) {
-                                    if (node.matches && node.matches('video,audio')) {
-                                        reportMediaElement(node);
-                                    }
-                                    if (node.querySelectorAll) {
-                                        var nested = node.querySelectorAll('video,audio');
-                                        for (var k = 0; k < nested.length; k++) {
-                                            reportMediaElement(nested[k]);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    });
-
-                    observer.observe(document.documentElement || document, {
-                        childList: true,
-                        subtree: true,
-                        attributes: true,
-                        attributeFilter: ['src']
-                    });
-                } catch (e) {
-                }
-
-                if (document.readyState === 'loading') {
-                    document.addEventListener('DOMContentLoaded', scanMediaElements);
-                } else {
-                    scanMediaElements();
-                }
-            })()
-        """.trimIndent()
-
-        private val PAGE_MEDIA_METADATA_SCRIPT = """
-            (function() {
-                try {
-                    var canonicalElement = document.querySelector('link[rel="canonical"]');
-                    var canonicalUrl = canonicalElement && canonicalElement.href
-                        ? canonicalElement.href
-                        : location.href;
-                    var videoObjects = [];
-                    var inspectedJsonNodes = 0;
-
-                    function hasVideoObjectType(value) {
-                        var type = value && value['@type'];
-                        if (Array.isArray(type)) {
-                            return type.some(function(item) {
-                                return String(item).toLowerCase() === 'videoobject';
-                            });
-                        }
-                        return String(type || '').toLowerCase() === 'videoobject';
-                    }
-
-                    function walkJson(value, depth) {
-                        if (!value || depth > 8 || videoObjects.length >= 64 || inspectedJsonNodes >= 2048) return;
-                        inspectedJsonNodes += 1;
-                        if (Array.isArray(value)) {
-                            for (var index = 0; index < value.length; index++) {
-                                walkJson(value[index], depth + 1);
-                            }
-                            return;
-                        }
-                        if (typeof value !== 'object') return;
-                        if (hasVideoObjectType(value)) videoObjects.push(value);
-                        Object.keys(value).forEach(function(key) {
-                            walkJson(value[key], depth + 1);
-                        });
-                    }
-
-                    var jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
-                    for (var scriptIndex = 0; scriptIndex < jsonLdScripts.length; scriptIndex++) {
-                        try {
-                            var jsonLdText = jsonLdScripts[scriptIndex].textContent || '';
-                            if (jsonLdText.length <= 262144) {
-                                walkJson(JSON.parse(jsonLdText), 0);
-                            }
-                        } catch (ignored) {
-                        }
-                    }
-
-                    function referenceUrl(value) {
-                        if (!value) return '';
-                        if (typeof value === 'string') return value;
-                        if (typeof value === 'object') return value['@id'] || value.url || '';
-                        return '';
-                    }
-
-                    function normalizedUrl(value) {
-                        try {
-                            return new URL(referenceUrl(value), document.baseURI || location.href)
-                                .href.split('#')[0].replace(/\/$/, '');
-                        } catch (ignored) {
-                            return '';
-                        }
-                    }
-
-                    var normalizedCanonical = normalizedUrl(canonicalUrl);
-                    var selectedVideo = null;
-                    var selectedScore = -1;
-                    for (var objectIndex = 0; objectIndex < videoObjects.length; objectIndex++) {
-                        var candidate = videoObjects[objectIndex];
-                        var score = 0;
-                        var pageReference = normalizedUrl(candidate.mainEntityOfPage);
-                        var objectUrl = normalizedUrl(candidate.url);
-                        if (pageReference && pageReference === normalizedCanonical) score += 100;
-                        if (objectUrl && objectUrl === normalizedCanonical) score += 80;
-                        if (candidate.contentUrl) score += 20;
-                        if (candidate.duration) score += 10;
-                        if (score > selectedScore) {
-                            selectedScore = score;
-                            selectedVideo = candidate;
-                        }
-                    }
-
-                    var contentUrls = [];
-                    function addContentUrl(value) {
-                        if (Array.isArray(value)) {
-                            value.forEach(addContentUrl);
-                            return;
-                        }
-                        var url = normalizedUrl(value);
-                        if (url && /^https?:/i.test(url) && contentUrls.indexOf(url) < 0) {
-                            contentUrls.push(url);
-                        }
-                    }
-                    if (selectedVideo) addContentUrl(selectedVideo.contentUrl);
-                    document.querySelectorAll(
-                        'meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]'
-                    ).forEach(function(meta) {
-                        addContentUrl(meta.content || '');
-                    });
-
-                    var durationMeta = document.querySelector(
-                        'meta[property="video:duration"],meta[name="video:duration"]'
-                    );
-                    return JSON.stringify({
-                        pageUrl: location.href,
-                        canonicalUrl: canonicalUrl,
-                        contentUrls: contentUrls,
-                        duration: selectedVideo && selectedVideo.duration
-                            ? String(selectedVideo.duration)
-                            : '',
-                        durationSeconds: durationMeta && durationMeta.content
-                            ? String(durationMeta.content)
-                            : ''
-                    });
-                } catch (error) {
-                    return JSON.stringify({
-                        pageUrl: location.href,
-                        canonicalUrl: location.href,
-                        contentUrls: [],
-                        duration: '',
-                        durationSeconds: ''
-                    });
-                }
-            })()
-        """.trimIndent()
-
-        private val KVS_PLAYER_RECOVERY_SCRIPT = """
-            (function() {
-                try {
-                    if (window.__superxKvsPlayerRecovered && document.querySelector('#kt_player video')) {
-                        return 'already-recovered';
-                    }
-
-                    var holder = document.getElementById('kt_player');
-                    if (!holder) {
-                        return;
-                    }
-
-                    var existingVideo = holder.querySelector('video');
-                    if (existingVideo && !existingVideo.error && (existingVideo.readyState >= 1 || existingVideo.currentSrc || existingVideo.src)) {
-                        return 'video-ok';
-                    }
-
-                    var vars = window.flashvars;
-                    if (!vars || !vars.video_url) {
-                        return 'no-flashvars';
-                    }
-
-                    function addCandidate(items, url, label) {
-                        if (!url) {
-                            return;
-                        }
-                        url = String(url).replace(/&amp;/g, '&');
-                        if (url.indexOf('http://') !== 0 && url.indexOf('https://') !== 0) {
-                            return;
-                        }
-                        for (var i = 0; i < items.length; i++) {
-                            if (items[i].url === url) {
-                                return;
-                            }
-                        }
-                        items.push({
-                            url: url,
-                            label: label || 'Video'
-                        });
-                    }
-
-                    var candidates = [];
-                    addCandidate(candidates, vars.video_url, vars.video_url_text);
-                    addCandidate(candidates, vars.video_alt_url, vars.video_alt_url_text);
-                    addCandidate(candidates, vars.video_alt_url2, vars.video_alt_url2_text);
-                    addCandidate(candidates, vars.video_alt_url3, vars.video_alt_url3_text);
-                    addCandidate(candidates, vars.video_alt_url4, vars.video_alt_url4_text);
-                    addCandidate(candidates, vars.video_alt_url5, vars.video_alt_url5_text);
-                    if (!candidates.length) {
-                        return 'no-candidates';
-                    }
-
-                    window.__superxKvsPlayerRecovered = true;
-                    Array.prototype.slice.call(holder.querySelectorAll('video, object, embed')).forEach(function(node) {
-                        if (node && node.parentNode) {
-                            node.parentNode.removeChild(node);
-                        }
-                    });
-                    holder.style.position = 'relative';
-                    holder.style.width = '100%';
-                    holder.style.minHeight = '220px';
-                    holder.style.aspectRatio = '16 / 9';
-                    holder.style.maxHeight = '80vh';
-                    holder.style.overflow = 'hidden';
-                    holder.style.background = '#050505';
-
-                    var video = document.createElement('video');
-                    video.controls = true;
-                    video.preload = 'metadata';
-                    video.playsInline = true;
-                    video.setAttribute('webkit-playsinline', 'true');
-                    video.style.width = '100%';
-                    video.style.height = '100%';
-                    video.style.minHeight = '220px';
-                    video.style.background = '#050505';
-                    video.style.objectFit = 'contain';
-                    if (vars.preview_url) {
-                        video.poster = String(vars.preview_url).replace(/&amp;/g, '&');
-                    }
-
-                    var select = document.createElement('select');
-                    select.setAttribute('aria-label', 'Video quality');
-                    select.style.position = 'absolute';
-                    select.style.top = '8px';
-                    select.style.right = '8px';
-                    select.style.zIndex = '3';
-                    select.style.maxWidth = '44%';
-                    select.style.height = '34px';
-                    select.style.border = '0';
-                    select.style.borderRadius = '6px';
-                    select.style.padding = '0 8px';
-                    select.style.background = 'rgba(0,0,0,0.72)';
-                    select.style.color = '#fff';
-
-                    candidates.forEach(function(item, index) {
-                        var option = document.createElement('option');
-                        option.value = item.url;
-                        option.textContent = item.label || ('Video ' + (index + 1));
-                        select.appendChild(option);
-                    });
-
-                    function setSource(url, shouldPlay) {
-                        var wasPlaying = shouldPlay || !video.paused;
-                        video.src = url;
-                        video.load();
-                        if (wasPlaying) {
-                            var promise = video.play();
-                            if (promise && promise.catch) {
-                                promise.catch(function() {});
-                            }
-                        }
-                    }
-
-                    select.addEventListener('change', function() {
-                        setSource(select.value, true);
-                    });
-
-                    holder.appendChild(video);
-                    if (candidates.length > 1) {
-                        holder.appendChild(select);
-                    }
-                    setSource(candidates[0].url, false);
-                    return 'recovered:' + candidates.length;
-                } catch (e) {
-                    return 'error:' + (e && e.message ? e.message : e);
-                }
-            })()
-        """.trimIndent()
-
-        private val PAGE_THUMBNAIL_SCRIPT = """
-            (function() {
-                function abs(url) {
-                    try {
-                        return new URL(url, document.baseURI).href;
-                    } catch (e) {
-                        return '';
-                    }
-                }
-
-                var candidates = [];
-                Array.prototype.slice.call(document.querySelectorAll('video')).forEach(function(video) {
-                    if (video.poster) {
-                        candidates.push(video.poster);
-                    }
-                });
-
-                [
-                    'meta[property="og:image"]',
-                    'meta[property="og:image:url"]',
-                    'meta[name="twitter:image"]',
-                    'meta[name="twitter:image:src"]',
-                    'link[rel="image_src"]'
-                ].forEach(function(selector) {
-                    var node = document.querySelector(selector);
-                    var value = node && (node.content || node.href);
-                    if (value) {
-                        candidates.push(value);
-                    }
-                });
-
-                for (var i = 0; i < candidates.length; i++) {
-                    var resolved = abs(candidates[i]);
-                    if (resolved.indexOf('http') === 0) {
-                        return resolved;
-                    }
-                }
-
-                return '';
-            })()
-        """.trimIndent()
-
-        private val PAGE_LANGUAGE_SCRIPT = """
-            (function() {
-                var lang = document.documentElement && document.documentElement.lang;
-                if (lang) {
-                    return lang;
-                }
-
-                var meta = document.querySelector('meta[http-equiv="content-language"], meta[name="language"]');
-                return meta && (meta.content || meta.lang) || '';
-            })()
-        """.trimIndent()
-
-        private val PAGE_TRANSLATED_NODE_COUNT_SCRIPT = """
-            (function() {
-                var root = document.body || document.documentElement;
-                if (!root) return 0;
-                var count = 0;
-                var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-                while (walker.nextNode()) {
-                    if (walker.currentNode.__superxTranslateTarget) count++;
-                }
-                return count;
-            })()
-        """.trimIndent()
-
-        private val RESTORE_PAGE_TRANSLATION_SCRIPT = """
-            (function() {
-                if (!window.__superxTranslateOriginals) {
-                    return 0;
-                }
-
-                var restored = 0;
-                var walker = document.createTreeWalker(
-                    document.body || document.documentElement,
-                    NodeFilter.SHOW_TEXT
-                );
-
-                while (walker.nextNode()) {
-                    var node = walker.currentNode;
-                    var id = node.__superxTranslateId;
-                    if (id &&
-                        Object.prototype.hasOwnProperty.call(window.__superxTranslateOriginals, id) &&
-                        (!node.__superxTranslatedValue || node.nodeValue === node.__superxTranslatedValue)
-                    ) {
-                        node.nodeValue = window.__superxTranslateOriginals[id];
-                        restored++;
-                    }
-                    node.__superxTranslateId = null;
-                    node.__superxTranslateTarget = null;
-                    node.__superxTranslatedValue = null;
-                }
-
-                return restored;
-            })()
-        """.trimIndent()
-
-        private val EXTRACT_TRANSLATABLE_TEXT_SCRIPT = """
-            (function(targetLanguage, maxNodes) {
-                var root = document.body || document.documentElement;
-                if (!root) {
-                    return '[]';
-                }
-
-                window.__superxTranslateOriginals = window.__superxTranslateOriginals || {};
-                window.__superxTranslateMeta = window.__superxTranslateMeta || {};
-                window.__superxTranslateCounter = window.__superxTranslateCounter || 1;
-
-                var skipTags = {
-                    SCRIPT: true,
-                    STYLE: true,
-                    NOSCRIPT: true,
-                    TEXTAREA: true,
-                    INPUT: true,
-                    SELECT: true,
-                    OPTION: true,
-                    CODE: true,
-                    PRE: true,
-                    SVG: true,
-                    CANVAS: true
-                };
-                var nodes = [];
-
-                function isVisible(element) {
-                    if (!element) {
-                        return false;
-                    }
-                    var style = window.getComputedStyle(element);
-                    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-                }
-
-                function cleanText(value) {
-                    return (value || '').replace(/\s+/g, ' ').trim();
-                }
-
-                function isInViewport(element) {
-                    if (!element || !element.getBoundingClientRect) return false;
-                    var rect = element.getBoundingClientRect();
-                    var width = window.innerWidth || document.documentElement.clientWidth || 0;
-                    var height = window.innerHeight || document.documentElement.clientHeight || 0;
-                    return rect.bottom >= 0 && rect.right >= 0 && rect.top <= height && rect.left <= width;
-                }
-
-                function isClearlyTargetText(text) {
-                    if (!targetLanguage || targetLanguage.indexOf('zh') !== 0) return false;
-                    var han = 0;
-                    var latin = 0;
-                    for (var index = 0; index < text.length; index++) {
-                        var code = text.charCodeAt(index);
-                        if ((code >= 0x3400 && code <= 0x9fff) ||
-                            (code >= 0xf900 && code <= 0xfaff)) {
-                            han++;
-                        } else if ((code >= 0x0041 && code <= 0x005a) ||
-                            (code >= 0x0061 && code <= 0x007a) ||
-                            (code >= 0x00c0 && code <= 0x024f)) {
-                            latin++;
-                        }
-                    }
-                    return han >= 2 && han >= latin * 2;
-                }
-
-                function shouldSkipText(text) {
-                    if (!text || text.length < 2) {
-                        return true;
-                    }
-                    if (/^https?:\/\//i.test(text)) {
-                        return true;
-                    }
-                    if (!/[A-Za-z\u00C0-\uFFFF]/.test(text)) {
-                        return true;
-                    }
-                    return false;
-                }
-
-                var scanLimit = maxNodes * 2 + 1;
-
-                function collectTextNodes(scope) {
-                    if (!scope || nodes.length >= scanLimit) return;
-                    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
-                        acceptNode: function(node) {
-                            var parent = node.parentElement;
-                            if (!parent || skipTags[parent.tagName] || parent.closest('[translate="no"], .notranslate')) {
-                                return NodeFilter.FILTER_REJECT;
-                            }
-                            if (!isVisible(parent)) {
-                                return NodeFilter.FILTER_REJECT;
-                            }
-                            if (node.__superxTranslateTarget === targetLanguage &&
-                                node.__superxTranslatedValue === node.nodeValue
-                            ) {
-                                return NodeFilter.FILTER_REJECT;
-                            }
-                            if (node.__superxTranslationIgnoredTarget === targetLanguage &&
-                                node.__superxTranslationIgnoredValue === node.nodeValue
-                            ) {
-                                return NodeFilter.FILTER_REJECT;
-                            }
-                            var text = cleanText(node.nodeValue);
-                            if (shouldSkipText(text) || isClearlyTargetText(text)) {
-                                return NodeFilter.FILTER_REJECT;
-                            }
-                            return NodeFilter.FILTER_ACCEPT;
-                        }
-                    });
-
-                    while (walker.nextNode() && nodes.length < scanLimit) {
-                        var node = walker.currentNode;
-                        var raw = node.nodeValue || '';
-                        var text = cleanText(raw);
-                        if (node.__superxTranslateTarget && node.__superxTranslatedValue !== raw) {
-                            node.__superxTranslateId = null;
-                            node.__superxTranslateTarget = null;
-                            node.__superxTranslatedValue = null;
-                        }
-                        if (node.__superxTranslationIgnoredTarget &&
-                            node.__superxTranslationIgnoredValue !== raw
-                        ) {
-                            node.__superxTranslationIgnoredTarget = null;
-                            node.__superxTranslationIgnoredValue = null;
-                        }
-                        var id = node.__superxTranslateId;
-                        if (!id) {
-                            id = 'sx_' + (window.__superxTranslateCounter++);
-                            node.__superxTranslateId = id;
-                            window.__superxTranslateOriginals[id] = raw;
-                            window.__superxTranslateMeta[id] = {
-                                prefix: (raw.match(/^\s*/) || [''])[0],
-                                suffix: (raw.match(/\s*$/) || [''])[0]
-                            };
-                        }
-
-                        nodes.push({
-                            id: id,
-                            text: text,
-                            visible: isInViewport(node.parentElement),
-                            order: nodes.length
-                        });
-                    }
-                }
-
-                collectTextNodes(root);
-                nodes.sort(function(first, second) {
-                    if (first.visible !== second.visible) return first.visible ? -1 : 1;
-                    return first.order - second.order;
-                });
-
-                return JSON.stringify({
-                    nodes: nodes.slice(0, maxNodes),
-                    hasMore: nodes.length > maxNodes
-                });
-            })(TARGET_LANGUAGE, $MAX_PAGE_TRANSLATION_NODES)
-        """.trimIndent()
-
-        private val INSTALL_TRANSLATION_OBSERVER_SCRIPT = """
-            (function() {
-                if (window.__surfSaveTranslationObserverInstalled) return true;
-                var root = document.documentElement || document;
-                if (!root || !window.MutationObserver || !window.$TRANSLATION_BRIDGE_NAME) return false;
-                var timer = null;
-                var observer = new MutationObserver(function(mutations) {
-                    var shouldNotify = false;
-                    for (var index = 0; index < mutations.length; index++) {
-                        var mutation = mutations[index];
-                        if (mutation.type === 'characterData') {
-                            var textNode = mutation.target;
-                            var isOwnTranslation = textNode.__superxTranslateTarget &&
-                                textNode.__superxTranslatedValue === textNode.nodeValue;
-                            if (!isOwnTranslation) {
-                                shouldNotify = true;
-                                break;
-                            }
-                        } else if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-                            shouldNotify = true;
-                            break;
-                        }
-                    }
-                    if (!shouldNotify) return;
-                    if (timer) clearTimeout(timer);
-                    timer = setTimeout(function() {
-                        try { window.$TRANSLATION_BRIDGE_NAME.onContentChanged(); } catch (e) {}
-                    }, $TRANSLATION_MUTATION_DEBOUNCE_MS);
-                });
-                observer.observe(root, { childList: true, subtree: true, characterData: true });
-                window.__surfSaveTranslationObserverInstalled = true;
-                window.__surfSaveTranslationObserver = observer;
-                return true;
-            })()
-        """.trimIndent()
     }
 
     private lateinit var suggestionAdapter: TabSuggestionAdapter
@@ -1338,37 +240,13 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
     private var mediaPageGeneration = 0L
     /** 最近一次原生页面上下文开始时的 URL；仅由导航生命周期更新，绝不复用地址栏未提交输入。 */
     private var currentPageContextUrl = ""
-    // 站点适配器（KVS flashvars）最近一次成功挂载的（页面世代, 候选 id），用于跳过重复提取。
-    private var lastKvsAttachmentGeneration = -1L
-    private var lastKvsAttachmentVideoId: String? = null
-    // 页面就绪时预读到的 KVS 清单。候选先到、flashvars 后到时不会被时序卡住。
-    private var pendingKvsPayload: KvsFlashvarsAdapter.Payload? = null
-    private var pendingKvsPayloadGeneration = -1L
-    private var pendingKvsPayloadSourceUrl: String? = null
+    private val kvsSession = KvsAttachmentSession()
     private var translationFailureNotifiedGeneration = -1L
     private var translationRerunRequested = false
     private var lastAutoTranslationStartedAt = 0L
-    private var pageDominantLanguageResolved = false
-    private var pageDominantForeignLanguage: String? = null
-    private var pageDeclaredLanguage: String? = null
-    private var pageTranslationStateUrl: String? = null
-    private var pageLanguageIdentifier: LanguageIdentifier? = null
-    private var reusableTranslator: Translator? = null
-    private var reusableTranslatorSourceLanguage: String? = null
-    private var reusableTranslatorTargetLanguage: String? = null
-    private var reusableTranslatorModelReady = false
-    private val pageNodeLanguageCache = object :
-        LinkedHashMap<String, NodeLanguageCacheEntry>(32, 0.75f, true) {
-        override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, NodeLanguageCacheEntry>?
-        ): Boolean = size > MAX_PAGE_NODE_LANGUAGE_CACHE_ENTRIES
-    }
-    private val pageTranslationCache = object :
-        LinkedHashMap<TranslationCacheKey, String>(32, 0.75f, true) {
-        override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<TranslationCacheKey, String>?
-        ): Boolean = size > MAX_PAGE_TRANSLATION_CACHE_ENTRIES
-    }
+    private val translationController = PageTranslationController()
+    private val pageBridge = BrowserBridgeController()
+    private val mediaProbes = MediaProbeController()
     private var thumbnailJob: Job? = null
     private var playerRecoveryJob: Job? = null
     private var telegramResolveJob: Job? = null
@@ -1376,20 +254,12 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
     private var thumbnailTransitionInProgress = false
     private var tabCloseCaptureInProgress = false
     private var playbackLaunchPending = false
-    private var mediaProbeScriptHandler: ScriptHandler? = null
-    private val mediaProbeBridge = MediaProbeBridge()
 
     /**
      * Rule34 过滤器面板状态（站点探针异步上报）。仅易失状态：不进会话存储、不进磁盘快照。
      * 主线程读写，`setOnChildScrollUpCallback` 也只在主线程被调用。
      */
     private var filterPanelOpen = false
-    private val filterPanelStateBridge = FilterPanelStateBridge { open ->
-        statePersistHandler.post { onFilterPanelStateChanged(open) }
-    }
-    private var filterPanelScriptHandler: ScriptHandler? = null
-    private val translationBridge = TranslationBridge()
-    private val mediaProbeThrottle = MediaProbeThrottle(MEDIA_PROBE_THROTTLE_MS)
     private var previousFabState: DownloadButtonState? = null
     private val playbackTargetStore by lazy(LazyThreadSafetyMode.NONE) {
         PlaybackTargetStore(requireContext())
@@ -1405,37 +275,6 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
             previousFabState = newState
         }
     }
-
-    private data class PageTextNode(
-        val id: String,
-        val text: String,
-        val isInViewport: Boolean
-    )
-
-    private data class PageTextExtraction(
-        val nodes: List<PageTextNode>,
-        val hasMore: Boolean
-    )
-
-    private data class TranslationNodeBatch(
-        val sourceLanguage: String?,
-        val nodes: List<PageTextNode>,
-        val ignoredNodeIds: List<String>,
-        val hasDeferredNodes: Boolean
-    )
-
-    private data class TranslationCacheKey(
-        val sourceLanguage: String,
-        val targetLanguage: String,
-        val text: String
-    )
-
-    private data class NodeLanguageCacheEntry(
-        val text: String,
-        val sourceLanguage: String?
-    )
-
-    private class TranslationModelDownloadException(cause: Throwable) : Exception(cause)
 
     private val backPressedCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -1483,6 +322,7 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
         mediaPageGeneration = videoDetectionTabViewModel.beginPageContext(
             webTab.getWebView()?.url ?: webTab.getUrl()
         )
+        kvsSession.begin(mediaPageGeneration)
         telegramImportSession.beginPage(
             mediaPageGeneration,
             webTab.getWebView()?.url ?: webTab.getUrl()
@@ -1491,7 +331,7 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
             telegramImportSession.isMediaImportPage()
         )
 
-        AppLogger.d("onCreate Webview::::::::: ${webTab.getUrl()} $savedInstanceState")
+        AppLogger.d("WebView created generation=$mediaPageGeneration")
         suggestionAdapter =
             TabSuggestionAdapter(requireContext(), mutableListOf(), suggestionListener)
 
@@ -1763,14 +603,14 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
         videoDetectionTabViewModel.viewModelScope.launch(videoDetectionTabViewModel.executorReload) {
             videoDetectionTabViewModel.onReloadPage(currentUrl, userAgent)
         }
-        injectMediaProbe(webView)
+        pageBridge.injectMedia(webView)
         capturePageMediaMetadata(webView)
         Toast.makeText(requireContext(), R.string.refresh_video_detection_started, Toast.LENGTH_SHORT).show()
     }
 
     override fun repairPagePlayer() {
         val webView = webTab.getWebView() ?: return
-        webView.evaluateJavascript(KVS_PLAYER_RECOVERY_SCRIPT) { result ->
+        webView.evaluateJavascript(BrowserPageScripts.KVS_PLAYER_RECOVERY_SCRIPT) { result ->
             AppLogger.d("PLAYER_RECOVERY: manual $result")
         }
         Toast.makeText(requireContext(), R.string.repair_page_player_started, Toast.LENGTH_SHORT).show()
@@ -1906,6 +746,20 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
         handleVideoPushed()
         handleDetectionFeedback()
         handleImageScanRequest()
+        viewLifecycleOwner.lifecycleScope.launch {
+            pageBridge.events.collect { delivery ->
+                val view = webTab.getWebView()
+                val generation = videoDetectionTabViewModel.currentPageGeneration()
+                if (!pageBridge.accepts(delivery, view, generation)) return@collect
+                when (val event = delivery.event) {
+                    is BrowserBridgeContract.Event.Media -> handleMediaProbePayload(event.payload, generation)
+                    BrowserBridgeContract.Event.Translation -> maybeAutoTranslatePage(view)
+                    is BrowserBridgeContract.Event.Panel -> if (SiteScrollGesturePolicy.isPanelGuardedHost(currentWebHost())) {
+                        onFilterPanelStateChanged(event.open)
+                    }
+                }
+            }
+        }
         tabViewModel.start()
         videoDetectionTabViewModel.start()
         resumePendingLegacySystemDownload()
@@ -1925,8 +779,8 @@ dataBinding.fab.animate().cancel()
         contentBlockWebController.detach()
         statePersistHandler.removeCallbacks(statePersistRunnable)
         webTab.persistWebViewState()
+        pageBridge.detach()
         resetFilterPanelGuard()
-        removeFilterPanelProbe()
         webTab.getWebView()?.let { detachWebView(it) }
         customWebChromeClient = null
         super.onDestroyView()
@@ -1968,7 +822,7 @@ dataBinding.fab.animate().cancel()
         onWebViewResume()
         customWebChromeClient?.restoreCustomViewAfterResume()
         webTab.getWebView()?.let { webView ->
-            webView.evaluateJavascript(INSTALL_TRANSLATION_OBSERVER_SCRIPT, null)
+            webView.evaluateJavascript(BrowserPageScripts.INSTALL_TRANSLATION_OBSERVER_SCRIPT, null)
             maybeAutoTranslatePage(webView)
         }
         refreshFilterPanelGuard()
@@ -1977,7 +831,7 @@ dataBinding.fab.animate().cancel()
     }
 
     override fun onDestroy() {
-        AppLogger.d("onDestroy Webview::::::::: ${webTab.getUrl()}")
+        AppLogger.d("WebView destroyed generation=$mediaPageGeneration")
         if (::tabViewModel.isInitialized) {
             DetectedMediaPanelRegistry.unregisterHost(tabViewModel.thisTabIndex.get())
         }
@@ -1985,13 +839,10 @@ dataBinding.fab.animate().cancel()
         super.onDestroy()
         translateJob?.cancel()
         translationDebounceJob?.cancel()
-        closeTranslationClients()
+        translationController.closeTranslationClients()
         thumbnailJob?.cancel()
         playerRecoveryJob?.cancel()
-        removeMediaProbeScriptHandler()
-        removeFilterPanelProbe()
-        webTab.getWebView()?.removeJavascriptInterface(TRANSLATION_BRIDGE_NAME)
-        webTab.getWebView()?.removeJavascriptInterface(Rule34FilterPanelProbe.BRIDGE_NAME)
+        pageBridge.detach()
         tabViewModel.stop()
         videoDetectionTabViewModel.stop()
 mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRouteCallBack)
@@ -2025,8 +876,8 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             if (webView == null) {
                 return@observe
             }
-            injectMediaProbe(webView)
-            webView.evaluateJavascript(IMAGE_SCAN_SCRIPT, null)
+            pageBridge.injectMedia(webView)
+            webView.evaluateJavascript(BrowserPageScripts.IMAGE_SCAN_SCRIPT, null)
         }
     }
 
@@ -2577,6 +1428,8 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 // 新文档：面板状态随旧文档失效，由页面侧探针重新建立。
                 resetFilterPanelGuard()
                 mediaPageGeneration = videoDetectionTabViewModel.beginPageContext(pageUrl)
+                pageBridge.beginPage(mediaPageGeneration)
+                kvsSession.begin(mediaPageGeneration)
                 currentPageContextUrl = pageUrl
                 onTelegramNavigationStarted(pageUrl)
                 tabManagerProvider.onTabNavigationStarted(tabId, pageUrl)
@@ -2633,12 +1486,10 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 contentLength
             )
         }
-        currentWebView?.addJavascriptInterface(mediaProbeBridge, MEDIA_PROBE_BRIDGE_NAME)
-        currentWebView?.addJavascriptInterface(filterPanelStateBridge, Rule34FilterPanelProbe.BRIDGE_NAME)
-        currentWebView?.addJavascriptInterface(translationBridge, TRANSLATION_BRIDGE_NAME)
-        currentWebView?.let(contentBlockWebController::attach)
-        installDocumentStartMediaProbe(currentWebView)
-        installDocumentStartFilterPanelProbe(currentWebView)
+        currentWebView?.let {
+            pageBridge.attach(it, mediaPageGeneration)
+            contentBlockWebController.attach(it)
+        }
         updateNavigationButtons()
 
         val webSettings = webTab.getWebView()?.settings
@@ -2705,8 +1556,8 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         destroyDiscardedWebView(lostWebView ?: webTab.getWebView())
         webTab.setWebView(null)
         webTab.clearSavedState()
+        pageBridge.detach()
         resetFilterPanelGuard()
-        removeFilterPanelProbe()
         // A lost renderer process can leave an unusable snapshot behind; drop it so the rebuilt
         // WebView starts from the URL instead of a broken state bundle.
         BrowserWebViewStateStore.shared().delete(webTab.id)
@@ -2755,7 +1606,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             webView.setDownloadListener(null)
             webView.webChromeClient = null
             webView.webViewClient = WebViewClient()
-            webView.removeJavascriptInterface(Rule34FilterPanelProbe.BRIDGE_NAME)
             webView.destroy()
         }.onFailure {
             AppLogger.e("Failed to destroy discarded WebView: ${it.javaClass.simpleName}")
@@ -2922,78 +1772,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         Toast.makeText(requireContext(), R.string.opened_in_background, Toast.LENGTH_SHORT).show()
     }
 
-    private fun installDocumentStartMediaProbe(webView: WebView?) {
-        if (webView == null) {
-            return
-        }
-
-        removeMediaProbeScriptHandler()
-
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return
-        }
-
-        mediaProbeScriptHandler = runCatching {
-            WebViewCompat.addDocumentStartJavaScript(
-                webView,
-                MEDIA_PROBE_SCRIPT,
-                setOf("*")
-            )
-        }.onFailure {
-            AppLogger.d("MEDIA_PROBE: document-start injection unavailable: ${it.message}")
-        }.getOrNull()
-    }
-
-    private fun injectMediaProbe(webView: WebView?) {
-        webView?.evaluateJavascript(MEDIA_PROBE_SCRIPT, null)
-    }
-
-    private fun removeMediaProbeScriptHandler() {
-        val handler = mediaProbeScriptHandler ?: return
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            handler.remove()
-        }
-        mediaProbeScriptHandler = null
-    }
-
-    /**
-     * 站点定向的面板状态探针：只在受管站点上工作（脚本自带域名守卫），不可用时静默降级为
-     * "不抑制"，即完全保持修复前行为。
-     */
-    private fun installDocumentStartFilterPanelProbe(webView: WebView?) {
-        if (webView == null) {
-            return
-        }
-
-        removeFilterPanelProbe()
-
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return
-        }
-
-        filterPanelScriptHandler = runCatching {
-            WebViewCompat.addDocumentStartJavaScript(
-                webView,
-                Rule34FilterPanelProbe.SCRIPT,
-                setOf("*")
-            )
-        }.onFailure {
-            AppLogger.d(
-                "FILTER_PANEL_PROBE: document-start injection unavailable: " +
-                    it.javaClass.simpleName
-            )
-        }.getOrNull()
-    }
-
-    private fun removeFilterPanelProbe() {
-        val handler = filterPanelScriptHandler
-        if (handler != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            runCatching { handler.remove() }
-        }
-        filterPanelScriptHandler = null
-        filterPanelOpen = false
-    }
-
     /** 探针上报的翻转：只在翻转时打一行日志（与 #25 约定一致）。 */
     private fun onFilterPanelStateChanged(open: Boolean) {
         if (filterPanelOpen == open) {
@@ -3026,10 +1804,10 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         (webTab.getWebView()?.url ?: webTab.getUrl()).toHttpUrlOrNull()?.host
 
     private fun injectPageScripts(webView: WebView?) {
-        injectMediaProbe(webView)
+        pageBridge.injectMedia(webView)
         contentBlockWebController.injectCurrentDocument(webView)
         recoverKvsPlayerIfNeededSoon(webView)
-        webView?.evaluateJavascript(INSTALL_TRANSLATION_OBSERVER_SCRIPT, null)
+        webView?.evaluateJavascript(BrowserPageScripts.INSTALL_TRANSLATION_OBSERVER_SCRIPT, null)
         maybeAutoTranslatePage(webView)
         captureTabThumbnailSoon(webView)
     }
@@ -3047,32 +1825,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
     private fun resetPageTranslationState() {
         translationRerunRequested = false
         lastAutoTranslationStartedAt = 0L
-        pageTranslationStateUrl = null
-        clearPageTranslationCaches()
-    }
-
-    private fun ensurePageTranslationStateForUrl(url: String) {
-        if (pageTranslationStateUrl == url) return
-        pageTranslationStateUrl = url
-        clearPageTranslationCaches()
-    }
-
-    private fun clearPageTranslationCaches() {
-        pageDominantLanguageResolved = false
-        pageDominantForeignLanguage = null
-        pageDeclaredLanguage = null
-        pageNodeLanguageCache.clear()
-        pageTranslationCache.clear()
-    }
-
-    private fun closeTranslationClients() {
-        pageLanguageIdentifier?.close()
-        pageLanguageIdentifier = null
-        reusableTranslator?.close()
-        reusableTranslator = null
-        reusableTranslatorSourceLanguage = null
-        reusableTranslatorTargetLanguage = null
-        reusableTranslatorModelReady = false
+        translationController.resetDocument()
     }
 
     private fun recoverKvsPlayerIfNeededSoon(webView: WebView?) {
@@ -3086,7 +1839,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 delay((delayMs - elapsed).coerceAtLeast(0L))
                 elapsed = delayMs
                 if (isAdded && webView.url == webTab.getWebView()?.url) {
-                    webView.evaluateJavascript(KVS_PLAYER_RECOVERY_SCRIPT) { result ->
+                    webView.evaluateJavascript(BrowserPageScripts.KVS_PLAYER_RECOVERY_SCRIPT) { result ->
                         AppLogger.d("PLAYER_RECOVERY: auto $result")
                     }
                 }
@@ -3197,30 +1950,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         }
     }
 
-    private inner class MediaProbeBridge {
-        @JavascriptInterface
-        fun onMediaEvent(payload: String?) {
-            if (payload.isNullOrBlank() || payload.length > MAX_MEDIA_PROBE_PAYLOAD_LENGTH) {
-                return
-            }
-            // The JS bridge callback runs on a WebView binder thread before the
-            // main-thread coroutine; pin the page generation produced with this event.
-            val eventGeneration = videoDetectionTabViewModel.currentPageGeneration()
-            lifecycleScope.launch(Dispatchers.Main) {
-                handleMediaProbePayload(payload, eventGeneration)
-            }
-        }
-    }
-
-    private inner class TranslationBridge {
-        @JavascriptInterface
-        fun onContentChanged() {
-            lifecycleScope.launch(Dispatchers.Main) {
-                maybeAutoTranslatePage(webTab.getWebView())
-            }
-        }
-    }
-
     private fun handleMediaProbePayload(payload: String, eventGeneration: Long) {
         if (!isAdded) {
             return
@@ -3230,33 +1959,20 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             return
         }
 
-        val event = runCatching { JSONObject(payload) }.getOrNull() ?: return
-        val url = event.optString("url", "").trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return
-        }
-
-        val kind = event.optString("kind", "")
-        val contentType = event.optString("contentType", "")
-        val mediaType = BrowserMediaClassifier.classify(
-            url = url,
-            contentType = contentType,
-            manifestHint = event.optString("manifestKind", "")
-        )
-        val method = event.optString("method", "GET").uppercase(Locale.US)
-        if (method != "GET" && method != "HEAD") {
-            return
-        }
-
-        if (mediaType == ContentType.OTHER) {
-            return
-        }
+        val nativeUrl = webTab.getWebView()?.url
+            ?.takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
+            ?: currentPageContextUrl
+        val event = mediaProbes.parse(payload, eventGeneration, nativeUrl, SystemClock.elapsedRealtime())
+            ?: return
+        val url = event.url
+        val kind = event.kind
+        val contentType = event.contentType
+        val mediaType = event.mediaType
+        val pageUrl = event.pageUrl
+        val userAgent = webTab.getWebView()?.settings?.userAgentString
+            ?: tabViewModel.userAgent.get() ?: BrowserUserAgent.MOBILE
 
         if (mediaType == ContentType.IMAGE && kind == "image-scan") {
-            val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
-            val userAgent = webTab.getWebView()?.settings?.userAgentString
-                ?: tabViewModel.userAgent.get()
-                ?: BrowserUserAgent.MOBILE
             val request = BrowserDownloadRequest(
                 url = url,
                 pageUrl = pageUrl.takeIf { it.isNotBlank() },
@@ -3277,24 +1993,16 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             )
             videoDetectionTabViewModel.resolveAndPushImageInfo(
                 request,
-                event.optString("title", ""),
+                event.title,
                 eventGeneration
             )
             return
         }
 
-        if (!mediaProbeThrottle.accept(eventGeneration, url, contentType, SystemClock.elapsedRealtime())) {
-            return
-        }
-
-        val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
-        val userAgent = webTab.getWebView()?.settings?.userAgentString
-            ?: tabViewModel.userAgent.get()
-            ?: BrowserUserAgent.MOBILE
         val request = buildMediaProbeRequest(url, pageUrl, userAgent) ?: return
 
         AppLogger.d(
-            "DETECTION_SOURCE: source=probe kind=$kind " +
+            "DETECTION_SOURCE: source=probe type=$mediaType " +
                 "pageHost=${pageUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
                 "mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"} " +
                 "headers=${request.headers.names().sorted().joinToString(",").ifBlank { "none" }}"
@@ -3304,7 +2012,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         val isMpd = mediaType == ContentType.MPD
         when {
             (isM3u8 || isMpd) && mainActivity.settingsViewModel.isCheckIfEveryRequestOnM3u8.get() -> {
-                AppLogger.d("MEDIA_PROBE: stream kind=$kind mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}")
+                AppLogger.d("MEDIA_PROBE: stream type=$mediaType mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}")
                 videoDetectionTabViewModel.verifyLinkStatus(
                     request,
                     tabViewModel.currentTitle.get(),
@@ -3316,7 +2024,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
 
             (mediaType == ContentType.VIDEO || mediaType == ContentType.AUDIO) &&
                 isProbeRegularDetectionEnabled(mediaType) -> {
-                AppLogger.d("MEDIA_PROBE: direct kind=$kind mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}")
+                AppLogger.d("MEDIA_PROBE: direct type=$mediaType mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}")
                 videoDetectionTabViewModel.checkRegularVideoOrAudio(
                     request,
                     mainActivity.settingsViewModel.isCheckOnAudio.get(),
@@ -3324,13 +2032,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 )
             }
         }
-    }
-
-    private fun resolveTrustedProbePageUrl(eventPageUrl: String): String {
-        val observedPageUrl = webTab.getWebView()?.url
-            ?.takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
-            ?: currentPageContextUrl.takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
-        return ProbePageUrlPolicy.resolve(eventPageUrl, observedPageUrl).orEmpty()
     }
 
     private fun buildMediaProbeRequest(url: String, pageUrl: String, userAgent: String): Request? {
@@ -3371,9 +2072,9 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         if (!isTranslationContextCurrent(webView, generation)) {
             return
         }
-        if (translatedNodeCount(webView) > 0) {
+        if (translationController.translatedNodeCount(webView) > 0) {
             mainActivity.settingsViewModel.setIsAutoTranslatePages(false)
-            val restored = restorePageTranslation(webView)
+            val restored = translationController.restorePageTranslation(webView)
             Toast.makeText(
                 requireContext(),
                 getString(
@@ -3401,7 +2102,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             if (!isTranslationContextCurrent(webView, generation)) {
                 return false
             }
-            ensurePageTranslationStateForUrl(webView.url.orEmpty())
+            translationController.ensurePageTranslationStateForUrl(webView.url.orEmpty())
 
             if (!silent) {
                 Toast.makeText(
@@ -3411,10 +2112,10 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 ).show()
             }
 
-            val targetLanguage = getTargetTranslateLanguage()
-            val extraction = extractPageTextNodes(webView, targetLanguage)
+            val targetLanguage = translationController.getTargetTranslateLanguage()
+            val extraction = translationController.extractPageTextNodes(webView, targetLanguage)
             if (extraction.nodes.isEmpty()) {
-                if (!silent && translatedNodeCount(webView) == 0) {
+                if (!silent && translationController.translatedNodeCount(webView) == 0) {
                     Toast.makeText(
                         requireContext(),
                         getString(R.string.translate_page_no_text),
@@ -3424,12 +2125,13 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 return false
             }
 
-            val batch = selectTranslationNodeBatch(
+            val batch = translationController.selectTranslationNodeBatch(
                 webView = webView,
                 nodes = extraction.nodes,
                 targetLanguage = targetLanguage
             )
-            markIgnoredPageNodes(webView, batch.ignoredNodeIds, targetLanguage)
+            if (!isTranslationContextCurrent(webView, generation)) return false
+            translationController.markIgnoredPageNodes(webView, batch.ignoredNodeIds, targetLanguage)
             val sourceLanguage = batch.sourceLanguage
             val hasMore = sourceLanguage != null &&
                 (extraction.hasMore || batch.hasDeferredNodes)
@@ -3452,7 +2154,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 ).show()
             }
 
-            val translations = translateTextNodes(
+            val translations = translationController.translateTextNodes(
                 batch.nodes,
                 sourceLanguage,
                 targetLanguage
@@ -3471,7 +2173,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             if (!isTranslationContextCurrent(webView, generation)) {
                 return false
             }
-            val changedCount = applyPageTranslations(webView, translations, targetLanguage)
+            val changedCount = translationController.applyPageTranslations(webView, translations, targetLanguage)
             val message = if (changedCount > 0) {
                 getString(R.string.translate_page_done, changedCount)
             } else {
@@ -3483,12 +2185,12 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             hasMore
         } catch (e: CancellationException) {
             throw e
-        } catch (e: TranslationModelDownloadException) {
-            AppLogger.e("ML Kit translation model download failed: ${e.cause?.message}")
+        } catch (e: PageTranslationController.TranslationModelDownloadException) {
+            AppLogger.e("ML Kit translation model download failed: ${e.javaClass.simpleName}")
             notifyTranslationFailureOnce(generation, R.string.translate_page_model_failed)
             false
         } catch (e: Throwable) {
-            AppLogger.e("ML Kit page translation failed: ${e.message}")
+            AppLogger.e("ML Kit page translation failed: ${e.javaClass.simpleName}")
             if (!silent) notifyTranslationFailureOnce(generation, R.string.translate_page_failed)
             false
         }
@@ -3508,386 +2210,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         }
         translationFailureNotifiedGeneration = generation
         Toast.makeText(requireContext(), getString(messageRes), Toast.LENGTH_LONG).show()
-    }
-
-    private suspend fun translatedNodeCount(webView: WebView): Int {
-        return webView.evaluateJavascriptAwait(PAGE_TRANSLATED_NODE_COUNT_SCRIPT).toJsInt()
-    }
-
-    private suspend fun restorePageTranslation(webView: WebView): Int {
-        return webView.evaluateJavascriptAwait(RESTORE_PAGE_TRANSLATION_SCRIPT).toJsInt()
-    }
-
-    private suspend fun extractPageTextNodes(
-        webView: WebView,
-        targetLanguage: String
-    ): PageTextExtraction {
-        val script = EXTRACT_TRANSLATABLE_TEXT_SCRIPT.replace(
-            "TARGET_LANGUAGE",
-            JSONObject.quote(targetLanguage)
-        )
-        val result = webView.evaluateJavascriptAwait(script)
-        val jsonText = decodeJavascriptString(result)
-        if (jsonText.isBlank()) {
-            return PageTextExtraction(emptyList(), false)
-        }
-
-        return withContext(Dispatchers.Default) {
-            val payload = JSONObject(jsonText)
-            val array = payload.optJSONArray("nodes") ?: JSONArray()
-            val nodes = buildList {
-                for (index in 0 until array.length()) {
-                    val item = array.optJSONObject(index) ?: continue
-                    val id = item.optString("id")
-                    val text = item.optString("text")
-                    if (id.isNotBlank() && text.isNotBlank()) {
-                        add(
-                            PageTextNode(
-                                id = id,
-                                text = text,
-                                isInViewport = item.optBoolean("visible", false)
-                            )
-                        )
-                    }
-                }
-            }
-            PageTextExtraction(nodes, payload.optBoolean("hasMore", false))
-        }
-    }
-
-    private suspend fun selectTranslationNodeBatch(
-        webView: WebView,
-        nodes: List<PageTextNode>,
-        targetLanguage: String
-    ): TranslationNodeBatch {
-        val orderedNodes = withContext(Dispatchers.Default) {
-            nodes.sortedByDescending { it.isInViewport }
-        }
-        val dominantForeignLanguage = resolvePageDominantForeignLanguage(
-            webView,
-            orderedNodes,
-            targetLanguage
-        ) ?: return TranslationNodeBatch(null, emptyList(), emptyList(), false)
-        val workByNodeId = withContext(Dispatchers.Default) {
-            orderedNodes.associate { node ->
-                node.id to PageTranslationLanguagePolicy.resolveNodeLanguageWork(
-                    text = node.text,
-                    targetLanguage = targetLanguage,
-                    dominantForeignLanguage = dominantForeignLanguage
-                )
-            }
-        }
-
-        val selectedNodes = mutableListOf<PageTextNode>()
-        val ignoredNodeIds = mutableListOf<String>()
-        var selectedCharacters = 0
-        var individualIdentifications = 0
-        var hasDeferredNodes = false
-        val languageIdentifier = getOrCreateLanguageIdentifier()
-
-        for (node in orderedNodes) {
-            val cachedDecision = pageNodeLanguageCache[node.id]
-                ?.takeIf { it.text == node.text }
-            val sourceLanguage = if (cachedDecision != null) {
-                cachedDecision.sourceLanguage
-            } else {
-                val resolvedLanguage = when (workByNodeId[node.id]) {
-                    NodeLanguageResolution.SKIP_TARGET,
-                    NodeLanguageResolution.SKIP,
-                    null -> null
-                    NodeLanguageResolution.USE_DOMINANT -> dominantForeignLanguage
-                    NodeLanguageResolution.IDENTIFY -> {
-                        if (!PageTranslationLanguagePolicy.canIdentifyAnotherNode(
-                                individualIdentifications
-                            )
-                        ) {
-                            hasDeferredNodes = true
-                            continue
-                        }
-                        individualIdentifications++
-                        val candidates = identifyLanguageCandidates(
-                            languageIdentifier,
-                            node.text.take(MAX_NODE_LANGUAGE_SAMPLE_LENGTH)
-                        )
-                        PageTranslationLanguagePolicy.selectNodeSourceLanguage(
-                            text = node.text,
-                            candidates = candidates,
-                            targetLanguage = targetLanguage,
-                            dominantForeignLanguage = dominantForeignLanguage,
-                            declaredLanguage = pageDeclaredLanguage
-                        )
-                    }
-                }
-                pageNodeLanguageCache[node.id] = NodeLanguageCacheEntry(
-                    text = node.text,
-                    sourceLanguage = resolvedLanguage
-                )
-                resolvedLanguage
-            }
-
-            if (sourceLanguage != dominantForeignLanguage ||
-                node.text.length > MAX_SINGLE_TRANSLATION_NODE_CHARACTERS
-            ) {
-                ignoredNodeIds += node.id
-                continue
-            }
-            if (selectedCharacters + node.text.length > MAX_PAGE_TRANSLATION_CHARACTERS) {
-                hasDeferredNodes = true
-                continue
-            }
-            selectedNodes += node
-            selectedCharacters += node.text.length
-        }
-
-        return TranslationNodeBatch(
-            sourceLanguage = dominantForeignLanguage,
-            nodes = selectedNodes,
-            ignoredNodeIds = ignoredNodeIds,
-            hasDeferredNodes = hasDeferredNodes
-        )
-    }
-
-    private suspend fun resolvePageDominantForeignLanguage(
-        webView: WebView,
-        nodes: List<PageTextNode>,
-        targetLanguage: String
-    ): String? {
-        if (pageDominantLanguageResolved) {
-            return pageDominantForeignLanguage
-        }
-
-        pageDeclaredLanguage = resolveMlKitLanguage(
-            decodeJavascriptString(webView.evaluateJavascriptAwait(PAGE_LANGUAGE_SCRIPT))
-        )
-        val dominantSample = withContext(Dispatchers.Default) {
-            nodes.asSequence()
-                .filterNot {
-                    PageTranslationLanguagePolicy.isClearlyTargetText(it.text, targetLanguage)
-                }
-                .joinToString("\n") { it.text }
-                .take(MAX_LANGUAGE_SAMPLE_LENGTH)
-        }
-        pageDominantForeignLanguage = PageTranslationLanguagePolicy
-            .selectDominantForeignLanguage(
-                candidates = identifyLanguageCandidates(
-                    getOrCreateLanguageIdentifier(),
-                    dominantSample
-                ),
-                targetLanguage = targetLanguage,
-                declaredLanguage = pageDeclaredLanguage
-            )
-        pageDominantLanguageResolved = pageDominantForeignLanguage != null
-        return pageDominantForeignLanguage
-    }
-
-    private fun getOrCreateLanguageIdentifier(): LanguageIdentifier {
-        return pageLanguageIdentifier ?: LanguageIdentification.getClient().also {
-            pageLanguageIdentifier = it
-        }
-    }
-
-    private suspend fun identifyLanguageCandidates(
-        languageIdentifier: LanguageIdentifier,
-        sample: String
-    ): List<TranslationLanguageCandidate> {
-        if (sample.isBlank()) return emptyList()
-        return languageIdentifier.identifyPossibleLanguages(sample).awaitTask()
-            .mapNotNull { identified ->
-                resolveMlKitLanguage(identified.languageTag)?.let { language ->
-                    TranslationLanguageCandidate(language, identified.confidence)
-                }
-            }
-    }
-
-    private suspend fun translateTextNodes(
-        nodes: List<PageTextNode>,
-        sourceLanguage: String,
-        targetLanguage: String
-    ): Map<String, String> {
-        val translator = getOrCreateTranslator(sourceLanguage, targetLanguage)
-        if (!reusableTranslatorModelReady) {
-            val conditions = DownloadConditions.Builder().build()
-            try {
-                translator.downloadModelIfNeeded(conditions).awaitTask()
-                reusableTranslatorModelReady = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                throw TranslationModelDownloadException(e)
-            }
-
-        }
-
-        val passTextCache = mutableMapOf<String, String>()
-        val translations = linkedMapOf<String, String>()
-        for (node in nodes) {
-            val cacheKey = TranslationCacheKey(sourceLanguage, targetLanguage, node.text)
-            val translated = pageTranslationCache[cacheKey]
-                ?: passTextCache[node.text]
-                ?: run {
-                    PageTranslationLanguagePolicy.chunkText(node.text)
-                        .map { chunk -> translator.translate(chunk).awaitTask() }
-                        .filter { it.isNotBlank() }
-                        .joinToString(" ")
-                }
-            if (translated.isNotBlank()) {
-                passTextCache[node.text] = translated
-                if (node.text.length <= MAX_CACHED_TRANSLATION_TEXT_LENGTH) {
-                    pageTranslationCache[cacheKey] = translated
-                }
-                translations[node.id] = translated
-            }
-        }
-        return translations
-    }
-
-    private fun getOrCreateTranslator(
-        sourceLanguage: String,
-        targetLanguage: String
-    ): Translator {
-        val currentTranslator = reusableTranslator
-        if (currentTranslator != null &&
-            reusableTranslatorSourceLanguage == sourceLanguage &&
-            reusableTranslatorTargetLanguage == targetLanguage
-        ) {
-            return currentTranslator
-        }
-
-        currentTranslator?.close()
-        reusableTranslator = Translation.getClient(
-            TranslatorOptions.Builder()
-                .setSourceLanguage(sourceLanguage)
-                .setTargetLanguage(targetLanguage)
-                .build()
-        )
-        reusableTranslatorSourceLanguage = sourceLanguage
-        reusableTranslatorTargetLanguage = targetLanguage
-        reusableTranslatorModelReady = false
-        return checkNotNull(reusableTranslator)
-    }
-
-    private suspend fun markIgnoredPageNodes(
-        webView: WebView,
-        nodeIds: List<String>,
-        targetLanguage: String
-    ) {
-        if (nodeIds.isEmpty()) return
-        val ids = JSONArray()
-        nodeIds.forEach(ids::put)
-        val serializedIds = JSONObject.quote(ids.toString())
-        val serializedTargetLanguage = JSONObject.quote(targetLanguage)
-        webView.evaluateJavascriptAwait(
-            """
-                (function(serializedIds, targetLanguage) {
-                    var ids = JSON.parse(serializedIds || '[]');
-                    var lookup = Object.create(null);
-                    for (var index = 0; index < ids.length; index++) lookup[ids[index]] = true;
-                    var walker = document.createTreeWalker(
-                        document.body || document.documentElement,
-                        NodeFilter.SHOW_TEXT
-                    );
-                    while (walker.nextNode()) {
-                        var node = walker.currentNode;
-                        if (lookup[node.__superxTranslateId]) {
-                            node.__superxTranslationIgnoredTarget = targetLanguage;
-                            node.__superxTranslationIgnoredValue = node.nodeValue;
-                        }
-                    }
-                    return true;
-                })($serializedIds, $serializedTargetLanguage)
-            """.trimIndent()
-        )
-    }
-
-    private suspend fun applyPageTranslations(
-        webView: WebView,
-        translations: Map<String, String>,
-        targetLanguage: String
-    ): Int {
-        val payload = JSONObject()
-        translations.forEach { (id, translatedText) ->
-            payload.put(id, translatedText)
-        }
-
-        return webView.evaluateJavascriptAwait(
-            buildApplyTranslationsScript(payload, targetLanguage)
-        ).toJsInt()
-    }
-
-    private fun buildApplyTranslationsScript(payload: JSONObject, targetLanguage: String): String {
-        val serializedPayload = JSONObject.quote(payload.toString())
-        val serializedTargetLanguage = JSONObject.quote(targetLanguage)
-        return """
-            (function(serializedTranslations, targetLanguage) {
-                var translations = JSON.parse(serializedTranslations || '{}');
-                var metaStore = window.__superxTranslateMeta || {};
-                var changed = 0;
-                var walker = document.createTreeWalker(
-                    document.body || document.documentElement,
-                    NodeFilter.SHOW_TEXT
-                );
-
-                while (walker.nextNode()) {
-                    var node = walker.currentNode;
-                    var id = node.__superxTranslateId;
-                    if (!id || !Object.prototype.hasOwnProperty.call(translations, id)) {
-                        continue;
-                    }
-
-                    var translated = translations[id];
-                    var meta = metaStore[id] || { prefix: '', suffix: '' };
-                    var translatedValue = (meta.prefix || '') + translated + (meta.suffix || '');
-                    node.nodeValue = translatedValue;
-                    node.__superxTranslateTarget = targetLanguage;
-                    node.__superxTranslatedValue = translatedValue;
-                    changed++;
-                }
-
-                return changed;
-            })($serializedPayload, $serializedTargetLanguage)
-        """.trimIndent()
-    }
-
-    private fun getTargetTranslateLanguage(): String {
-        val localeTag = Locale.getDefault().toLanguageTag()
-        return resolveMlKitLanguage(localeTag) ?: TranslateLanguage.CHINESE
-    }
-
-    private fun resolveMlKitLanguage(languageTag: String?): String? {
-        val normalized = languageTag?.trim()?.takeIf { it.isNotBlank() && it != "und" }
-            ?: return null
-
-        return TranslateLanguage.fromLanguageTag(normalized)
-            ?: TranslateLanguage.fromLanguageTag(normalized.substringBefore("-"))
-    }
-
-    private suspend fun WebView.evaluateJavascriptAwait(script: String): String {
-        return suspendCancellableCoroutine { continuation ->
-            evaluateJavascript(script) { result ->
-                if (continuation.isActive) {
-                    continuation.resume(result ?: "null")
-                }
-            }
-        }
-    }
-
-    private suspend fun <T> Task<T>.awaitTask(): T {
-        return suspendCancellableCoroutine { continuation ->
-            addOnSuccessListener { result ->
-                if (continuation.isActive) {
-                    continuation.resume(result)
-                }
-            }
-            addOnFailureListener { exception ->
-                if (continuation.isActive) {
-                    continuation.resumeWithException(exception)
-                }
-            }
-        }
-    }
-
-    private fun String.toJsInt(): Int {
-        return trim().trim('"').toIntOrNull() ?: 0
     }
 
     private fun buildTranslateUrl(url: String): String {
@@ -4246,8 +2568,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             webView.setDownloadListener(null)
             webView.webChromeClient = null
             webView.webViewClient = WebViewClient()
-            webView.removeJavascriptInterface(MEDIA_PROBE_BRIDGE_NAME)
-            webView.removeJavascriptInterface(Rule34FilterPanelProbe.BRIDGE_NAME)
             (webView.parent as? ViewGroup)?.removeView(webView)
         }.onFailure {
             AppLogger.e("Failed to detach WebView: ${it.message}")
@@ -4487,16 +2807,14 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
     private fun capturePageMediaMetadata(webView: WebView?) {
         if (webView == null) return
         val generation = mediaPageGeneration
-        webView.evaluateJavascript(PAGE_MEDIA_METADATA_SCRIPT) { result ->
-            val payload = decodeJavascriptString(result)
-            if (payload.length > MAX_PAGE_MEDIA_METADATA_PAYLOAD_LENGTH) {
-                AppLogger.d("PAGE_MEDIA_METADATA: ignored oversized payload")
-                return@evaluateJavascript
-            }
+        webView.evaluateJavascript(BrowserPageScripts.PAGE_MEDIA_METADATA_SCRIPT) { result ->
+            if (!pageBridge.isAttached(webView, generation)) return@evaluateJavascript
+            val payload = BrowserBridgeContract.decode(result, BrowserBridgeContract.MAX_METADATA)
+            if (payload.isBlank()) return@evaluateJavascript
             val metadata = runCatching {
                 PageMediaMetadataParser.parse(payload)
             }.onFailure {
-                AppLogger.d("PAGE_MEDIA_METADATA: parse failed: ${it.message}")
+                AppLogger.d("PAGE_MEDIA_METADATA: parse failed: ${it.javaClass.simpleName}")
             }.getOrNull() ?: return@evaluateJavascript
             videoDetectionTabViewModel.updatePageMediaMetadata(generation, metadata)
         }
@@ -4507,146 +2825,55 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
      * 等在 [maybeAttachKvsQualities] 里挂到候选上。
      *
      * 关键约束：
-     * - **不复用** 会重建播放器 DOM / 改写 `video.src` 的 `KVS_PLAYER_RECOVERY_SCRIPT`，
+     * - **不复用** 会重建播放器 DOM / 改写 `video.src` 的 `BrowserPageScripts.KVS_PLAYER_RECOVERY_SCRIPT`，
      *   那个脚本在播放器健康时直接返回 `'video-ok'`，正常页面永远拿不到清单。
      * - 失败（非 KVS 页面、无 flashvars、解析失败）什么都不做，退回原有嗅探链路。
      */
     private fun captureKvsFlashvars(webView: WebView?) {
-        if (webView == null) {
-            return
-        }
-        val pageUrl = webView.url?.takeIf { it.startsWith("http") } ?: return
+        if (webView == null) return
+        readKvsCapture(webView) { maybeAttachKvsQualities(webView) }
+    }
+
+    private fun readKvsCapture(webView: WebView, deliver: (KvsAttachmentSession.Capture) -> Unit) {
+        val page = webView.url?.takeIf { it.toHttpUrlOrNull() != null } ?: return
         val generation = mediaPageGeneration
         webView.evaluateJavascript(KvsFlashvarsAdapter.SCRIPT) { result ->
-            val parsed = parseKvsResult(result)
-            if (parsed == null) {
-                AppLogger.d("KVS_FLASHVARS: no contribution (not kvs or unparsable)")
-                return@evaluateJavascript
-            }
-            if (generation != mediaPageGeneration || webView.url != pageUrl) {
-                AppLogger.d("KVS_FLASHVARS: discarded stale capture generation=$generation")
-                return@evaluateJavascript
-            }
-            pendingKvsPayload = parsed
-            pendingKvsPayloadGeneration = generation
-            pendingKvsPayloadSourceUrl = parsed.pageUrl.takeIf { it.startsWith("http") } ?: pageUrl
-            AppLogger.d(
-                "KVS_FLASHVARS: captured items=" + parsed.items.size +
-                    " unknownType=" + parsed.skippedUnknownTypeCount +
-                    " invalidUrl=" + parsed.invalidUrlCount +
-                    " manifest=" + parsed.skippedManifestCount +
-                    " generation=" + generation
-            )
-            // A：候选先到、flashvars 后到时的补挂。
-            // 上面的缓存写入不再只等 `onVideoPushed()`：若候选已经推送过而当时清单还没就绪，
-            // 这里会立刻用刚缓存的清单再走一次挂载；`maybeAttachKvsQualities` 内部的 generation、
-            // 当前 URL、候选 id 校验与「已挂载过就不重复」守卫（仅在 applied==true 时置位）已经足够
-            // 防止过期或重复结果。
-            maybeAttachKvsQualities(webView)
+            if (!pageBridge.isAttached(webView, generation) || webView.url != page) return@evaluateJavascript
+            val decoded = BrowserBridgeContract.decode(result, BrowserBridgeContract.MAX_KVS)
+            val payload = KvsFlashvarsAdapter.parse(decoded) ?: return@evaluateJavascript
+            val source = ProbePageUrlPolicy.resolve(payload.pageUrl, page) ?: return@evaluateJavascript
+            val capture = KvsAttachmentSession.Capture(page, source, payload)
+            if (kvsSession.record(generation, capture)) deliver(capture)
         }
     }
 
-    /**
-     * 把站点清单挂到“刚推送的那条候选”上。
-     *
-     * 回包必须仍属于当前页面与当时那条候选：先用 `mediaPageGeneration` 与当前 URL 双重校验，
-     * 页面世代再交给 [VideoDetectionTabViewModel.mergeSiteAdapterFormats] 做最终裁定。
-     */
+    private fun selectedCandidateId() = (videoDetectionTabViewModel.downloadButtonState.get()
+        as? DownloadButtonStateCanDownload)?.info?.id?.takeIf(String::isNotBlank)
+
     private fun maybeAttachKvsQualities(webView: WebView?) {
-        if (webView == null) {
-            return
-        }
-        val pageUrl = webView.url?.takeIf { it.startsWith("http") } ?: return
-        val videoId = (videoDetectionTabViewModel.downloadButtonState.get()
-            as? DownloadButtonStateCanDownload)?.info?.id?.takeIf { it.isNotBlank() } ?: return
-        if (lastKvsAttachmentGeneration == mediaPageGeneration &&
-            lastKvsAttachmentVideoId == videoId
-        ) {
-            return
-        }
-
+        val page = webView?.url ?: return
         val generation = mediaPageGeneration
-        val sourceUrl = pendingKvsPayloadSourceUrl
-        val cached = pendingKvsPayload
-        if (cached != null && sourceUrl != null && pendingKvsPayloadGeneration == generation) {
-            attachKvsQualities(webView, generation, videoId, cached, sourceUrl)
-            return
-        }
-
-        // 页面就绪钩子没拿到清单（例如站点在加载后才注入 flashvars）：候选出现时再读一次。
-        webView.evaluateJavascript(KvsFlashvarsAdapter.SCRIPT) { result ->
-            val parsed = parseKvsResult(result)
-            if (parsed == null) {
-                AppLogger.d("KVS_FLASHVARS: no contribution (not kvs or unparsable)")
-                return@evaluateJavascript
+        val videoId = selectedCandidateId() ?: return
+        if (kvsSession.wasApplied(generation, page, videoId)) return
+        val attach = { capture: KvsAttachmentSession.Capture ->
+            if (pageBridge.isAttached(webView, generation) && selectedCandidateId() == videoId &&
+                !kvsSession.wasApplied(generation, page, videoId) && capture.payload.items.isNotEmpty()
+            ) {
+                val formats = KvsFlashvarsAdapter.toVideoFormats(
+                    payload = capture.payload,
+                    pageUrl = capture.source,
+                    userAgent = webView.settings?.userAgentString,
+                    cookie = CookieManager.getInstance().getCookie(capture.source)
+                )
+                val applied = videoDetectionTabViewModel.mergeSiteAdapterFormats(
+                    pageGeneration = generation, preferredVideoId = videoId, formats = formats
+                )
+                if (applied) kvsSession.applied(generation, capture, videoId)
+                AppLogger.d("KVS_FLASHVARS: formats=${formats.size} applied=$applied")
             }
-            if (generation != mediaPageGeneration || webView.url != pageUrl) {
-                AppLogger.d("KVS_FLASHVARS: discarded stale result generation=$generation")
-                return@evaluateJavascript
-            }
-            val parsedSourceUrl = parsed.pageUrl.takeIf { it.startsWith("http") } ?: pageUrl
-            pendingKvsPayload = parsed
-            pendingKvsPayloadGeneration = generation
-            pendingKvsPayloadSourceUrl = parsedSourceUrl
-            attachKvsQualities(webView, generation, videoId, parsed, parsedSourceUrl)
         }
-    }
-
-    private fun attachKvsQualities(
-        webView: WebView,
-        generation: Long,
-        videoId: String,
-        payload: KvsFlashvarsAdapter.Payload,
-        sourceUrl: String
-    ) {
-        if (generation != mediaPageGeneration) {
-            AppLogger.d("KVS_FLASHVARS: dropped before attach generation=$generation")
-            return
-        }
-        if (payload.items.isEmpty()) {
-            AppLogger.d(
-                "KVS_FLASHVARS: no usable quality items=" + payload.items.size +
-                    " unknownType=" + payload.skippedUnknownTypeCount +
-                    " invalidUrl=" + payload.invalidUrlCount +
-                    " manifest=" + payload.skippedManifestCount
-            )
-            return
-        }
-        val formats = KvsFlashvarsAdapter.toVideoFormats(
-            payload = payload,
-            pageUrl = sourceUrl,
-            userAgent = webView.settings?.userAgentString,
-            cookie = CookieManager.getInstance().getCookie(sourceUrl)
-        )
-        val applied = videoDetectionTabViewModel.mergeSiteAdapterFormats(
-            pageGeneration = generation,
-            preferredVideoId = videoId,
-            formats = formats
-        )
-        if (applied) {
-            lastKvsAttachmentGeneration = generation
-            lastKvsAttachmentVideoId = videoId
-        }
-        AppLogger.d(
-            "KVS_FLASHVARS: items=" + payload.items.size +
-                " formats=" + formats.size +
-                " unknownType=" + payload.skippedUnknownTypeCount +
-                " invalidUrl=" + payload.invalidUrlCount +
-                " applied=" + applied
-        )
-    }
-
-    /** 脚本回包 → 结构体。长度上限、空串、非 JSON、非 KVS 页面一律当作“无贡献”。 */
-    private fun parseKvsResult(result: String?): KvsFlashvarsAdapter.Payload? {
-        val payload = decodeJavascriptString(result)
-        if (payload.isBlank()) {
-            return null
-        }
-        if (payload.length > MAX_KVS_FLASHVARS_PAYLOAD_LENGTH) {
-            AppLogger.d("KVS_FLASHVARS: ignored oversized payload")
-            return null
-        }
-        return KvsFlashvarsAdapter.parse(payload)
+        val cached = kvsSession.pending(generation, page)
+        if (cached == null) readKvsCapture(webView, attach) else attach(cached)
     }
 
     private fun onTelegramNavigationStarted(pageUrl: String) {
@@ -4722,24 +2949,14 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             return
         }
 
-        webView.evaluateJavascript(PAGE_THUMBNAIL_SCRIPT) { result ->
-            val thumbnailUrl = decodeJavascriptString(result)
+        val generation = mediaPageGeneration
+        webView.evaluateJavascript(BrowserPageScripts.PAGE_THUMBNAIL_SCRIPT) { result ->
+            if (!pageBridge.isAttached(webView, generation)) return@evaluateJavascript
+            val thumbnailUrl = BrowserBridgeContract.decode(result, BrowserBridgeContract.MAX_MEDIA)
             if (thumbnailUrl.startsWith("http")) {
                 videoDetectionTabViewModel.applyThumbnailToDetectedVideos(thumbnailUrl)
             }
             onComplete()
-        }
-    }
-
-    private fun decodeJavascriptString(value: String?): String {
-        if (value.isNullOrBlank() || value == "null") {
-            return ""
-        }
-
-        return try {
-            JSONObject("{\"value\":$value}").optString("value", "")
-        } catch (_: Throwable) {
-            value.trim('"').replace("\\/", "/")
         }
     }
 

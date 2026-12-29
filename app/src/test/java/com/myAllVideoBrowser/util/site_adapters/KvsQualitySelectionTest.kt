@@ -1,13 +1,14 @@
 package com.myAllVideoBrowser.util.site_adapters
 
+import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
-import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.util.VideoFormatUi
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKindResolver
 import com.myAllVideoBrowser.util.downloaders.SelectedFormatSelector
 import com.myAllVideoBrowser.util.media.DownloadStrategy
+import com.myAllVideoBrowser.util.media.adapters.kvs.KvsFlashvarsAdapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue

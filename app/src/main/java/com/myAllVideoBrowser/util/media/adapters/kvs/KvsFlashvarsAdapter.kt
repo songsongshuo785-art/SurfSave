@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.util.site_adapters
+package com.myAllVideoBrowser.util.media.adapters.kvs
 
 import com.google.gson.JsonParser
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity

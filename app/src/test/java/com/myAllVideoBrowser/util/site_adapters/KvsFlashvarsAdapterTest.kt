@@ -1,6 +1,7 @@
 package com.myAllVideoBrowser.util.site_adapters
 
 import com.myAllVideoBrowser.util.media.DownloadStrategy
+import com.myAllVideoBrowser.util.media.adapters.kvs.KvsFlashvarsAdapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

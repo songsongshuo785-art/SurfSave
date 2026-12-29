@@ -5,7 +5,7 @@ import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.PlaybackRequestContextPolicy
-import com.myAllVideoBrowser.util.telegram.TelegramDownloadPolicy
+import com.myAllVideoBrowser.util.media.adapters.telegram.TelegramDownloadPolicy
 import java.util.Collections
 
 /**

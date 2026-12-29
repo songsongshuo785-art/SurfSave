@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.util.telegram
+package com.myAllVideoBrowser.util.media.adapters.telegram
 
 import com.myAllVideoBrowser.data.local.model.Proxy
 import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
