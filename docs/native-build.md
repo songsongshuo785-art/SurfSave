@@ -7,6 +7,7 @@
 | 默认 | Go 源码和 Rust 源码，联网准备锁定的 Xray 依赖 | Diagnostic 和正式候选 |
 | `--offline` | 仓库的 Go vendor，Rust 依赖取本机 Cargo 缓存 | 本地源码验证 |
 | `-PSKIP_GO_BUILD=true` | 校验仓库中的四份 Go 库，仍从源码构建 Rust | 日常开发和单测 |
+| `-PNATIVE_BUNDLE` 和独立的 SHA-256 | 已核验的完整四 ABI 原生库与规则引擎 | 无 Go/Rust 环境开发 |
 
 ## 源码构建
 
@@ -32,6 +33,38 @@ $env:CARGO_NET_OFFLINE = 'true'
 python -B -X utf8 -m unittest discover -s scripts/tests -v
 python -B -X utf8 -m unittest discover -s .github/scripts -p 'test_release_*.py' -v
 ```
+
+## 不安装 Go 和 Rust 的离线开发
+
+离线包只供开发与 Diagnostic 验证。准备 JDK 21、Android SDK、Gradle Wrapper 及可离线使用的依赖缓存。无需安装 Go、Rust、Cargo 或自行调用 NDK 编译器。源码目录仍用于核对原生输入。制品从可信维护者的独立归档取得，仓库内不提交 ZIP。应通过已核实的其他渠道确认 SHA-256，同目录的校验文件只方便传递，不能保证来源可信。
+
+```powershell
+$bundle = (Resolve-Path '.\surfsave-native-<来源提交前12位>.zip').Path
+$sha = '<从可信记录独立取得的64位SHA-256>'
+$native = @("-PNATIVE_BUNDLE=$bundle", "-PNATIVE_BUNDLE_SHA256=$sha")
+.\gradlew.bat --console=plain --offline @native :app:verifyNativeBundle
+.\gradlew.bat --console=plain --offline @native :app:testDiagnosticUnitTest :app:assembleDiagnostic :app:lintDiagnostic
+```
+
+路径可以是绝对路径或相对仓库根目录的路径。不要叠加 `SKIP_GO_BUILD`。切换到源码模式时同时去掉这两个参数。解包到当前模块 `buildDirectory/generated/native-bundle`。只接入已验证库与规则快照，保留普通资源目录。未使用的源码构建输出不会混入。校验失败不会使用上次结果或自动下载。Release、`exportDiagnosticApks` 与再次导出原生包均拒绝该模式。
+
+### 维护者制作
+
+先提交原生输入及脚本。用 CI 同版本 Go、Rust 与 NDK 并准备好全部依赖。在仓库根目录执行以下命令，默认输出在 `app/build/outputs/native-bundle/`。保留 ZIP 和独立的摘要记录，复制到仓库以外的版本归档。正常构建或 `clean` 不应影响原件。
+
+```powershell
+.\gradlew.bat --console=plain :app:exportNativeBundle
+# 使用上文已核实的 $bundle 和 $sha，运行真实 Gradle 正反例
+python -B -X utf8 scripts/verify_native_bundle.py $bundle $sha
+```
+
+[导出与校验脚本](../gradle/native-bundle.gradle.kts) 依赖源码编译、Rust 测试与规则基准。ZIP 恰有以下 12 项。
+
+- `manifest.json` 记录清单版本、完整来源提交、原生输入摘要、工具链、11 个负载文件的长度与 SHA-256。
+- `jniLibs/<abi>/` 提供四架构的 `libgojni.so` 与 `libsurfsave_content_block.so`。Rust 库按 APK 的处理方式预先剥离符号。使用时检查 ELF 的类、端序、共享库类型和机器码。
+- `assets/contentblock/` 提供 `engine-full.dat`、`engine-context-free.dat` 与 `engine-manifest.json`。校验规则原文、清单摘要、引擎版本、缓存键和双快照长度及摘要。
+
+外部 SHA-256 绑定整包与来源提交。兼容性校验按 Go 模块和 vendor、Rust 源码与锁、原生构建脚本、规则及工具版本计算，文本 CRLF 规范到 LF。仅 UI 改动可以继续使用同一份包。更改原生输入后应重新导出并单独核实新哈希。规则清单与实际原文摘要必须逐字节一致。此流程独立于正式候选发布清单。
 
 ## 发布与回退
 
