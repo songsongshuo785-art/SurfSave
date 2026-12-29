@@ -259,6 +259,41 @@ class VerifyTaskSchedulingTest {
         assertTrue(viewModel.m3u8LoadingList.get().orEmpty().isEmpty())
     }
 
+    @Test
+    fun cancellingPendingUpgradeAllowsAnImmediateSameGenerationRetry() {
+        repository.responder = { request, index -> hlsInfo(request, "run-$index") }
+        val request = baseRequest(mapOf("Referer" to pageUrl))
+        val stronger = baseRequest(mapOf("Referer" to pageUrl, "Origin" to "https://hsex.men"))
+        viewModel.startVerifyProcess(request, true, false)
+        repeat(10) { viewModel.startVerifyProcess(stronger, true, false) }
+        videoScheduler.triggerActions()
+        viewModel.cancelAllCheckJobs()
+        viewModel.startVerifyProcess(stronger, true, false)
+        mainScheduler.triggerActions()
+        assertTrue(viewModel.detectedVideosList.get().orEmpty().isEmpty())
+        assertTrue(viewModel.hasCheckLoadingsM3u8().get())
+        videoScheduler.triggerActions()
+        mainScheduler.triggerActions()
+        assertEquals(2, repository.requests.size)
+        assertEquals("run-1", viewModel.detectedVideosList.get().orEmpty().single().title)
+        assertFalse(viewModel.hasCheckLoadingsM3u8().get())
+    }
+
+    @Test
+    fun manualLoadingAndVerificationWithTheSameKeyRemainIndependent() {
+        val request = baseRequest(mapOf("Referer" to pageUrl))
+        viewModel.updateM3u8Loading(mediaUrl, true)
+        viewModel.startVerifyProcess(request, true, false)
+        viewModel.updateM3u8Loading(mediaUrl, false)
+        assertTrue(viewModel.hasCheckLoadingsM3u8().get())
+        viewModel.updateM3u8Loading(mediaUrl, true)
+        videoScheduler.triggerActions()
+        mainScheduler.triggerActions()
+        assertTrue(viewModel.hasCheckLoadingsM3u8().get())
+        viewModel.updateM3u8Loading(mediaUrl, false)
+        assertFalse(viewModel.hasCheckLoadingsM3u8().get())
+    }
+
     private class ScriptedRepository : VideoRepository {
         val requests = mutableListOf<Request>()
         var responder: (Request, Int) -> VideoInfo? = { _, _ -> null }

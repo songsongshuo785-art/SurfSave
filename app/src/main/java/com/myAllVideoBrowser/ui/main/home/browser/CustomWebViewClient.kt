@@ -193,6 +193,7 @@ class CustomWebViewClient(
                     if (inspection.shouldCheckRegular) {
                         val currentUrl = pageUrl
                         historyModel.viewModelScope.launch(Dispatchers.Main) {
+                            if (eventGeneration != pageGenerationProvider()) return@launch
                             if (currentUrl != lastRegularCheckUrl) {
                                 regularJobsStorage.remove(lastRegularCheckUrl)?.forEach {
                                     it.dispose()
@@ -207,7 +208,7 @@ class CustomWebViewClient(
                                 )
                                 if (disposable != null) {
                                     regularJobsStorage.compute(currentUrl) { _, existing ->
-                                        (existing.orEmpty()) + disposable
+                                        existing.orEmpty().filterNot { it.isDisposed } + disposable
                                     }
                                 }
                             }

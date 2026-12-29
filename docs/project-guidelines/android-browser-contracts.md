@@ -696,3 +696,12 @@ val queuedFormat = TelegramDownloadPolicy.prepareFormatForQueue(
 // The normal UI -> DownloadQueueManager.enqueue() path persists the stable post URL;
 // the Worker re-extracts the selected format instead of trusting the expired CDN URL.
 ```
+
+## R3 检测会话与调度边界
+
+- 每个普通标签页拥有自己的页面会话、验证调度器和图片去重状态。开始新页面时同步推进代次，元数据与受保护标记属于该代次。第一次恢复页面的保留条件和同 URL 重新加载的规则不变。
+- 调度器按 URL、页面代次和运行编号同时验证身份。登记、记录待升级上下文、完成和清空必须串行化。取消旧协程和启动新工作均在锁外。每次只接受一个更完整且来源一致的完整请求。成功、空结果、异常和加载集合都在主线程投递前复查。
+- 所有任务从同一个活动集合派生加载列表。清单以外的手动加载标记保持独立。取消后晚到的完成事件不能清空新任务。异步验证保留可控的后台与主线程调度，单次执行使用可取消的挂起边界。
+- 候选合并保留稳定 ID、选中的格式、格式自身的来源和首次出现的顺序。旧数据与当前数据的合并不能改变执行引擎。清单与媒体头组由现有来源策略分别决定。图片和视频保持既有分类和展示顺序。
+- ServiceWorker 使用独立的 ServiceWorkerDetectionContextTracker 和任务注册表。活动标签、页面选择、标签页检测参数不能作为 ServiceWorker 请求的隐式来源。
+- 回归覆盖同 URL 争用、页面切换、主线程排队、取消与同步重入、旧键、多策略混合、图片去重、受保护页面和 ServiceWorker 上下文。保留现有按钮、通知、站点适配及旧入口。

@@ -15,9 +15,9 @@ import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.myAllVideoBrowser.util.scheduler.BaseSchedulers
 import io.reactivex.rxjava3.disposables.Disposable
+import javax.inject.Inject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
-import javax.inject.Inject
 
 class GlobalVideoDetectionModel @Inject constructor(
     private val videoRepository: VideoRepository,
@@ -173,8 +173,9 @@ class GlobalVideoDetectionModel @Inject constructor(
             return
         }
         val taskUrl = resourceRequest.url.toString()
+        val registryKey = "${context?.generation ?: 0}|$taskUrl"
 
-        val registered = verifyVideoLinkJobStorage.tryRegister(taskUrl) { holder ->
+        val registered = verifyVideoLinkJobStorage.tryRegister(registryKey) { holder ->
             io.reactivex.rxjava3.core.Observable.create { emitter ->
                 if (!isContextCurrent(context)) {
                     emitter.onComplete()
@@ -208,7 +209,7 @@ class GlobalVideoDetectionModel @Inject constructor(
                 }
                 emitter.onComplete()
             }.doOnTerminate {
-                verifyVideoLinkJobStorage.finish(taskUrl, holder)
+                verifyVideoLinkJobStorage.finish(registryKey, holder)
             }.observeOn(baseSchedulers.mainThread).subscribeOn(baseSchedulers.io).subscribe { info ->
                 if (!isContextCurrent(context)) {
                     return@subscribe
