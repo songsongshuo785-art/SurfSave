@@ -98,12 +98,7 @@ open class DLApplication : DaggerApplication() {
     }
 
     private fun initializeFileUtils() {
-        val isExternal = sharedPrefHelper.getIsExternalUse()
-        val isAppDir = sharedPrefHelper.getIsAppDirUse()
-
-        FileUtil.IS_EXTERNAL_STORAGE_USE = isExternal
-        FileUtil.IS_APP_DATA_DIR_USE = isAppDir
-        FileUtil.INITIIALIZED = true
+        fileUtil.downloadStorage.restore(sharedPrefHelper)
         fileUtil.migrateLegacyPrivateStorage(applicationContext)
     }
 

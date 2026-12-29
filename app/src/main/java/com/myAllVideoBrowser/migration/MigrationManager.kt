@@ -912,9 +912,7 @@ class MigrationManager @Inject constructor(
     }
 
     private fun applyStorageFlagsFromPreferences() {
-        FileUtil.IS_EXTERNAL_STORAGE_USE = sharedPrefHelper.getIsExternalUse()
-        FileUtil.IS_APP_DATA_DIR_USE = sharedPrefHelper.getIsAppDirUse()
-        FileUtil.INITIIALIZED = true
+        fileUtil.downloadStorage.restore(sharedPrefHelper)
     }
 
     private fun privateVideoEntries(): List<PrivateVideoEntry> {

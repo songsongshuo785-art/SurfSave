@@ -279,3 +279,10 @@ if (copied && copiedTreeMatches(source, target)) {
     target.deleteRecursively()
 }
 ```
+
+## R5b.1 存储选择接口
+
+- 保留 settings_prefs 的 IS_EXTERNAL_USE 和 IS_APP_DIR_USE，不做迁移。外部可写为前者默认值，后者默认 false。false/false 与 false/true 都是内部私有，true/true 是外部私有，true/false 是公共下载。
+- 应用初始化及导入成功或回滚时由同一入口读取两键，发布一个不可变快照。设置切换沿用原来的确认对话框，两键由同一 SharedPreferences.Editor 一次 apply，随后发布快照。界面回读该快照。
+- 原 FileUtil 无参构造及旧属性保留为兼容入口。项目生产路径不能逐个赋值，下载、临时目录及公共目录判断各读取一次快照。可替换的存储接口允许单元测试不触碰全局目录。未初始化仍拒绝下载目录和临时目录访问。
+- 本阶段不更改文件、目录、URI、迁移算法、表结构及权限。以历史标志组合、设置写入失败、跨实例隔离及目录/迁移原有测试作为回归。

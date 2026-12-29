@@ -19,6 +19,8 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import androidx.core.net.toFile
+import com.myAllVideoBrowser.util.storage.DownloadStorage
+import com.myAllVideoBrowser.util.storage.DownloadStorageState
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -35,16 +37,24 @@ import java.util.Locale
 import javax.inject.Inject
 
 //@OpenForTesting
-class FileUtil @Inject constructor() {
+class FileUtil internal constructor(internal val downloadStorage: DownloadStorage) {
+    @Inject constructor() : this(processStorage)
 
     companion object {
-        var INITIIALIZED = false
+        private val processStorage = DownloadStorageState()
 
-        // For downloads and tmp data
-        var IS_EXTERNAL_STORAGE_USE = true
+        // Source compatibility for the old flags. All production writers publish a complete selection.
+        var INITIIALIZED: Boolean
+            get() = processStorage.snapshot.initialized
+            set(value) = processStorage.updateLegacy { it.copy(initialized = value) }
 
-        // For downloads
-        var IS_APP_DATA_DIR_USE = false
+        var IS_EXTERNAL_STORAGE_USE: Boolean
+            get() = processStorage.snapshot.mode.external
+            set(value) = processStorage.updateLegacy { it.copy(mode = it.mode.copy(external = value)) }
+
+        var IS_APP_DATA_DIR_USE: Boolean
+            get() = processStorage.snapshot.mode.appDirectory
+            set(value) = processStorage.updateLegacy { it.copy(mode = it.mode.copy(appDirectory = value)) }
 
         const val FOLDER_NAME = "SurfSave"
 
@@ -144,25 +154,12 @@ class FileUtil @Inject constructor() {
 
     val folderDir: File
         get() {
-            if (!INITIIALIZED) {
-                throw Error("File Util Not Initialized")
-            }
-
+            val destination = downloadStorage.selection
             val context = ContextUtils.getApplicationContext()
-
-            when {
-                IS_EXTERNAL_STORAGE_USE && !IS_APP_DATA_DIR_USE -> {
-                    return publicDownloadsDir
-                }
-
-                IS_EXTERNAL_STORAGE_USE && IS_APP_DATA_DIR_USE -> {
-                    return File(context.getExternalFilesDir(null), FOLDER_NAME)
-
-                }
-
-                else -> {
-                    return File(context.filesDir.absolutePath, FOLDER_NAME)
-                }
+            return when {
+                destination.isPublic -> publicDownloadsDir
+                destination.external -> File(context.getExternalFilesDir(null), FOLDER_NAME)
+                else -> File(context.filesDir.absolutePath, FOLDER_NAME)
             }
         }
 
@@ -174,13 +171,8 @@ class FileUtil @Inject constructor() {
 
     val tmpDir: File
         get() {
-            if (!INITIIALIZED) {
-                throw Error("File Util Not Initialized")
-            }
-
-            val context = ContextUtils.getApplicationContext()
-
-            return getTmpDataDir(context, IS_EXTERNAL_STORAGE_USE)
+            val destination = downloadStorage.selection
+            return getTmpDataDir(ContextUtils.getApplicationContext(), destination.external)
         }
 
     fun migrateLegacyPrivateStorage(context: Context) {
@@ -1292,7 +1284,7 @@ class FileUtil @Inject constructor() {
     }
 
     private fun isManagedPublicDestinationSelected(): Boolean {
-        return IS_EXTERNAL_STORAGE_USE && !IS_APP_DATA_DIR_USE
+        return downloadStorage.selection.isPublic
     }
 
     private fun moveToFile(context: Context, sourceUri: Uri, target: File): Boolean {

@@ -2,20 +2,22 @@ package com.myAllVideoBrowser.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.myAllVideoBrowser.data.local.GeneratedProxyCreds
 import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.model.Proxy
+import com.myAllVideoBrowser.util.storage.StoragePreferences
+import com.myAllVideoBrowser.util.storage.StorageSelection
 import javax.inject.Inject
 import javax.inject.Singleton
-import androidx.core.content.edit
 
 @Singleton
 class SharedPrefHelper @Inject constructor(
     private val context: Context,
     private val appUtil: AppUtil
-) {
+) : StoragePreferences {
     companion object {
         const val PREF_KEY = "settings_prefs"
         private const val IS_DESKTOP = "IS_DESKTOP"
@@ -190,6 +192,21 @@ class SharedPrefHelper @Inject constructor(
     fun setIsShowActionButton(isShow: Boolean) {
         sharedPreferences.edit {
             putBoolean(IS_SHOW_VIDEO_ACTION_BUTTON, isShow)
+        }
+    }
+
+    override fun readStorage(): StorageSelection {
+        val values = sharedPreferences.all
+        return StorageSelection(
+            external = values[IS_EXTERNAL_USE] as Boolean? ?: FileUtil.isExternalStorageWritable(),
+            appDirectory = values[IS_APP_DIR_USE] as Boolean? ?: false
+        )
+    }
+
+    override fun writeStorage(selection: StorageSelection) {
+        sharedPreferences.edit {
+            putBoolean(IS_EXTERNAL_USE, selection.external)
+            putBoolean(IS_APP_DIR_USE, selection.appDirectory)
         }
     }
 

@@ -5,6 +5,7 @@ import androidx.databinding.ObservableBoolean
 import androidx.databinding.ObservableField
 import androidx.databinding.ObservableInt
 import androidx.lifecycle.viewModelScope
+import com.myAllVideoBrowser.util.storage.StorageSelection
 //import com.allVideoDownloaderXmaster.OpenForTesting
 import com.myAllVideoBrowser.migration.MigrationManager
 import com.myAllVideoBrowser.migration.PrivateVideoMoveResult
@@ -123,13 +124,7 @@ class SettingsViewModel @Inject constructor(
             }
             isLockPortrait.set(sharedPrefHelper.getIsLockPortrait())
             isDrmEnabled.set(sharedPrefHelper.getIsDrmEnabled())
-            if (sharedPrefHelper.getIsExternalUse() && !sharedPrefHelper.getIsAppDirUse()) {
-                storageType.set(StorageType.SD)
-            } else if (sharedPrefHelper.getIsAppDirUse() && sharedPrefHelper.getIsExternalUse()) {
-                storageType.set(StorageType.HIDDEN_SD)
-            } else {
-                storageType.set(StorageType.HIDDEN)
-            }
+            runOnMain { storageType.set(fileUtil.downloadStorage.selection.toUiType()) }
             refreshStorageInfo()
         }
     }
@@ -460,40 +455,22 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setDownloadsFolderSdCard() {
-        FileUtil.IS_APP_DATA_DIR_USE = false
-        FileUtil.IS_EXTERNAL_STORAGE_USE = true
+    fun setDownloadsFolderSdCard() = selectStorage(StorageSelection.PUBLIC)
 
-        viewModelScope.launch(Dispatchers.IO) {
-            storageType.set(StorageType.SD)
-            sharedPrefHelper.setIsExternalUse(true)
-            sharedPrefHelper.setIsAppDirUse(false)
-            refreshStorageInfo()
-        }
+    fun setDownloadsFolderHidden() = selectStorage(StorageSelection.INTERNAL_PRIVATE)
+
+    fun setDownloadsFolderHiddenSdCard() = selectStorage(StorageSelection.EXTERNAL_PRIVATE)
+
+    private fun StorageSelection.toUiType() = when {
+        isPublic -> StorageType.SD
+        external -> StorageType.HIDDEN_SD
+        else -> StorageType.HIDDEN
     }
 
-    fun setDownloadsFolderHidden() {
-        FileUtil.IS_APP_DATA_DIR_USE = true
-        FileUtil.IS_EXTERNAL_STORAGE_USE = false
-
-        viewModelScope.launch(Dispatchers.IO) {
-            storageType.set(StorageType.HIDDEN)
-            sharedPrefHelper.setIsExternalUse(false)
-            sharedPrefHelper.setIsAppDirUse(true)
-            refreshStorageInfo()
-        }
-    }
-
-    fun setDownloadsFolderHiddenSdCard() {
-        FileUtil.IS_APP_DATA_DIR_USE = true
-        FileUtil.IS_EXTERNAL_STORAGE_USE = true
-
-        viewModelScope.launch(Dispatchers.IO) {
-            storageType.set(StorageType.HIDDEN_SD)
-            sharedPrefHelper.setIsExternalUse(true)
-            sharedPrefHelper.setIsAppDirUse(true)
-            refreshStorageInfo()
-        }
+    private fun selectStorage(selection: StorageSelection) {
+        fileUtil.downloadStorage.select(sharedPrefHelper, selection)
+        storageType.set(selection.toUiType())
+        refreshStorageInfo()
     }
 
     /** 选择私有目录前先走确认；确认后由 [confirmPrivateStorage] 真正修改。 */
