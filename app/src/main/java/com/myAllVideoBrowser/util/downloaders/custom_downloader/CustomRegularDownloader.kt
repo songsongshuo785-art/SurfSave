@@ -7,8 +7,10 @@ import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.ContextUtils
+import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.SelectedFormatSelector
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -90,12 +92,21 @@ object CustomRegularDownloader : GenericDownloader() {
     override fun getDownloadDataFromVideoInfo(videoInfo: VideoInfo): Data.Builder {
         val selected = SelectedFormatSelector.select(videoInfo, "regular")
         val videoUrl = selected.url?.takeIf { it.isNotBlank() } ?: videoInfo.firstUrlToString
-        val headers = selected.httpHeaders ?: videoInfo.downloadUrls.firstOrNull()?.headers
+        val baseHeaders = selected.httpHeaders ?: videoInfo.downloadUrls.firstOrNull()?.headers
+        val headers = MediaRequestHeaderPolicy.ensureOriginHeader(
+            baseHeaders.orEmpty(),
+            selected.sourcePageUrl ?: videoInfo.originalUrl,
+            videoUrl
+        )
         val headersMap = mutableMapOf<String, String>()
 
-        for ((name, value) in headers.orEmpty()) {
+        for ((name, value) in headers) {
             headersMap[name] = value
         }
+        AppLogger.d(
+            "DOWNLOAD_SOURCE: regular mediaHost=${videoUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "headers=${headers.keys.sorted().joinToString(",").ifBlank { "none" }}"
+        )
 
         var fileName = videoInfo.name
 

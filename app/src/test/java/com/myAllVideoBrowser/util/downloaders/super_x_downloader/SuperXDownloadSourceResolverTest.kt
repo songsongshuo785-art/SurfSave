@@ -65,6 +65,28 @@ class SuperXDownloadSourceResolverTest {
     }
 
     @Test
+    fun crossOriginManifestWithoutOrigin_getsOriginFromSourcePage() {
+        val source = SuperXDownloadSourceResolver.resolve(
+            videoInfo(
+                originalUrl = "https://cdn.example/master.m3u8",
+                format = VideoFormatEntity(
+                    formatId = "hls-media",
+                    manifestUrl = "https://cdn.example/master.m3u8",
+                    manifestRequestUrl = "https://cdn.example/master.m3u8",
+                    manifestRequestHeaders = mapOf(
+                        "Referer" to "https://hsex.men/video-1268900.htm",
+                        "User-Agent" to "SurfSave test"
+                    ),
+                    sourcePageUrl = "https://hsex.men/video-1268900.htm"
+                )
+            )
+        )
+
+        assertEquals("https://hsex.men", source.headers["Origin"])
+        assertEquals("https://hsex.men/video-1268900.htm", source.headers["Referer"])
+    }
+
+    @Test
     fun missingSelectedMediaUrl_failsInsteadOfFallingBackToHtmlPage() {
         assertThrows(IllegalArgumentException::class.java) {
             SuperXDownloadSourceResolver.resolve(

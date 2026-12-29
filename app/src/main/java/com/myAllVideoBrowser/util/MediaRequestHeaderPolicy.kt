@@ -16,6 +16,8 @@ object MediaRequestHeaderPolicy {
         "transfer-encoding"
     )
     private val originBoundHeaderNames = setOf("authorization", "cookie")
+    private const val originHeaderName = "Origin"
+    private const val refererHeaderName = "Referer"
 
     fun fromJsonObject(json: JSONObject?): Map<String, String> {
         if (json == null) return emptyMap()
@@ -43,19 +45,23 @@ object MediaRequestHeaderPolicy {
             }
         }
         formatHeaders.forEach { (name, value) -> putSanitized(result, name, value) }
-        return result
+        return ensureOriginHeader(result, sourceUrl, mediaUrl)
     }
 
     fun forPlayback(
         storedHeaders: Map<String, String>,
-        freshCookie: String?
+        freshCookie: String?,
+        sourcePageUrl: String? = null,
+        mediaUrl: String? = null
     ): Map<String, String> {
         val result = linkedMapOf<String, String>()
         storedHeaders.forEach { (name, value) -> putSanitized(result, name, value) }
         if (!freshCookie.isNullOrBlank()) {
             putSanitized(result, "Cookie", freshCookie)
         }
-        return result
+        val pageUrl = sourcePageUrl?.takeIf { originOf(it) != null }
+            ?: refererUrl(result)
+        return ensureOriginHeader(result, pageUrl, mediaUrl)
     }
 
     /** Re-applies the credential origin boundary for a concrete manifest child or redirect hop. */
@@ -71,7 +77,62 @@ object MediaRequestHeaderPolicy {
                 putSanitized(result, name, value)
             }
         }
+        return ensureOriginHeader(result, refererUrl(result), targetUrl)
+    }
+
+    /**
+     * Returns the HTTP(S) origin of [url] (`scheme://host[:port]`, default ports omitted),
+     * or `null` when the value is blank, relative, or not http/https.
+     */
+    fun originOf(url: String?): String? {
+        val parsed = url?.trim()?.toHttpUrlOrNull() ?: return null
+        val defaultPort = if (parsed.scheme == "https") 443 else 80
+        val portSuffix = if (parsed.port != defaultPort) ":${parsed.port}" else ""
+        return "${parsed.scheme}://${parsed.host}$portSuffix"
+    }
+
+    /**
+     * Returns [headers] with an `Origin` header derived from [pageUrl] when all of the
+     * following hold:
+     * - no non-blank `Origin` is already present;
+     * - [pageUrl] and [mediaUrl] are both valid HTTP(S) URLs;
+     * - the media URL is cross-origin relative to the page URL.
+     *
+     * The browser sends `Origin` on cross-origin CORS media requests; native HTTP clients
+     * (OkHttp/Media3) do not synthesize it, so sites whose CDN checks `Origin` reject
+     * segment requests unless the header is carried explicitly. Same-origin requests keep
+     * their original headers, matching browser behavior.
+     */
+    fun ensureOriginHeader(
+        headers: Map<String, String>,
+        pageUrl: String?,
+        mediaUrl: String?
+    ): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        var hasOrigin = false
+        headers.forEach { (name, value) ->
+            putSanitized(result, name, value)
+            if (name.trim().equals(originHeaderName, ignoreCase = true) && value.isNotBlank()) {
+                hasOrigin = true
+            }
+        }
+        if (hasOrigin) {
+            return result
+        }
+        val pageOrigin = originOf(pageUrl) ?: return result
+        val page = pageUrl?.trim()?.toHttpUrlOrNull() ?: return result
+        val media = mediaUrl?.trim()?.toHttpUrlOrNull() ?: return result
+        if (page.scheme == media.scheme && page.host == media.host && page.port == media.port) {
+            return result
+        }
+        putSanitized(result, originHeaderName, pageOrigin)
         return result
+    }
+
+    private fun refererUrl(headers: Map<String, String>): String? {
+        return headers.entries.firstOrNull { (name, _) ->
+            name.trim().equals(refererHeaderName, ignoreCase = true)
+        }?.value?.takeIf { originOf(it) != null }
     }
 
     private fun putSanitized(target: MutableMap<String, String>, rawName: String, rawValue: String) {

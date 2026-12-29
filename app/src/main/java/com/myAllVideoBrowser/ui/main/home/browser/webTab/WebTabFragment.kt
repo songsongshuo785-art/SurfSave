@@ -151,6 +151,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Headers.Companion.toHeaders
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -2127,9 +2128,16 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         } else {
             MediaRequestHeaderPolicy.forPlayback(
                 selectedFormat.httpHeaders.orEmpty(),
-                freshCookie
+                freshCookie,
+                selectedFormat.sourcePageUrl,
+                mediaUrl
             )
         }
+        AppLogger.d(
+            "PLAYBACK_HEADERS: mediaHost=${mediaUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "pageHost=${(selectedFormat.sourcePageUrl ?: videoInfo.originalUrl).toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "headers=${playbackHeaders.keys.sorted().joinToString(",").ifBlank { "none" }}"
+        )
         return BrowserPlaybackRequest(
             title = videoInfo.title,
             mediaUrl = mediaUrl,
@@ -3362,11 +3370,18 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             ?: BrowserFragment.MOBILE_USER_AGENT
         val request = buildMediaProbeRequest(url, pageUrl, userAgent) ?: return
 
+        AppLogger.d(
+            "DETECTION_SOURCE: source=probe kind=$kind " +
+                "pageHost=${pageUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "headers=${request.headers.names().sorted().joinToString(",").ifBlank { "none" }}"
+        )
+
         val isM3u8 = mediaType == ContentType.M3U8
         val isMpd = mediaType == ContentType.MPD
         when {
             (isM3u8 || isMpd) && mainActivity.settingsViewModel.isCheckIfEveryRequestOnM3u8.get() -> {
-                AppLogger.d("MEDIA_PROBE: stream $kind $url")
+                AppLogger.d("MEDIA_PROBE: stream kind=$kind mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}")
                 videoDetectionTabViewModel.verifyLinkStatus(
                     request,
                     tabViewModel.currentTitle.get(),
@@ -3377,7 +3392,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
 
             (mediaType == ContentType.VIDEO || mediaType == ContentType.AUDIO) &&
                 isProbeRegularDetectionEnabled(mediaType) -> {
-                AppLogger.d("MEDIA_PROBE: direct $kind $url")
+                AppLogger.d("MEDIA_PROBE: direct kind=$kind mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}")
                 videoDetectionTabViewModel.checkRegularVideoOrAudio(
                     request,
                     mainActivity.settingsViewModel.isCheckOnAudio.get(),
@@ -3389,21 +3404,22 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
 
     private fun buildMediaProbeRequest(url: String, pageUrl: String, userAgent: String): Request? {
         return runCatching {
-            val builder = Request.Builder()
-                .url(url)
-                .get()
-                .header("User-Agent", userAgent)
-
+            val headers = linkedMapOf<String, String>()
+            headers["User-Agent"] = userAgent
             if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
-                builder.header("Referer", pageUrl)
+                headers["Referer"] = pageUrl
             }
-
             val cookie = CookieManager.getInstance().getCookie(url)
             if (!cookie.isNullOrBlank()) {
-                builder.header("Cookie", cookie)
+                headers["Cookie"] = cookie
             }
-
-            builder.build()
+            // 跨源媒体请求补齐 Origin：浏览器对 CORS XHR 会自动发送，原生 HTTP 客户端不会。
+            val requestHeaders = MediaRequestHeaderPolicy.ensureOriginHeader(headers, pageUrl, url)
+            Request.Builder()
+                .url(url)
+                .get()
+                .headers(requestHeaders.toHeaders())
+                .build()
         }.getOrNull()
     }
 

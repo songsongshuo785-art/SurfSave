@@ -63,6 +63,8 @@ import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -272,11 +274,24 @@ class BrowserFragment : BaseFragment(), BrowserServicesProvider {
 
             if (inspection.shouldInspectMedia) {
                 val requestWithCookies = try {
-                    CookieUtils.webResourceRequestToOkHttpRequest(request)
+                    CookieUtils.webResourceRequestToOkHttpRequest(request).let { base ->
+                        val headers = MediaRequestHeaderPolicy.ensureOriginHeader(
+                            base.headers.toMap(),
+                            detectionContext.pageUrl,
+                            url
+                        )
+                        base.newBuilder().headers(headers.toHeaders()).build()
+                    }
                 } catch (_: Throwable) {
                     null
                 }
 
+                AppLogger.d(
+                    "DETECTION_SOURCE: source=service_worker " +
+                        "pageHost=${detectionContext.pageUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                        "mediaHost=${request.url.host ?: "unknown"} " +
+                        "headers=${requestWithCookies?.headers?.names()?.sorted()?.joinToString(",")?.ifBlank { "none" } ?: "none"}"
+                )
                 if (inspection.shouldCheckStream) {
                     lifecycleScope.launch(Dispatchers.Main) {
                         if (requestWithCookies != null) {

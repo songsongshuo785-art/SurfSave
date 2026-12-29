@@ -47,6 +47,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
@@ -658,6 +659,12 @@ class VideoPlayerFragment : BaseFragment() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    AppLogger.w(
+                        "PLAYER_ERROR: code=${error.errorCodeName} " +
+                            "http=${findHttpResponseCode(error) ?: "none"} " +
+                            "mediaHost=${videoPlayerViewModel.videoUrl.get()?.host ?: "unknown"} " +
+                            "headers=${currentPlaybackHeaders.keys.sorted().joinToString(",").ifBlank { "none" }}"
+                    )
                     maybeStartPostponedTransition()  // 兜底：出错也必须启动过渡，否则界面卡死
                     if (tryRefreshExpiredRemoteUrl(error)) {
                         return
@@ -804,9 +811,16 @@ class VideoPlayerFragment : BaseFragment() {
             .build()
     }
 
-    private fun createMediaSource(url: Uri, headers: Map<String, String>) =
-        createMediaFactory(headers, url.toString().startsWith("http"))
+    private fun createMediaSource(url: Uri, headers: Map<String, String>): MediaSource {
+        if (url.toString().startsWith("http")) {
+            AppLogger.d(
+                "PLAYER_SOURCE: mediaHost=${url.host ?: "unknown"} " +
+                    "headers=${headers.keys.sorted().joinToString(",").ifBlank { "none" }}"
+            )
+        }
+        return createMediaFactory(headers, url.toString().startsWith("http"))
             .createMediaSource(buildMediaItem(url))
+    }
 
     private fun tryRefreshExpiredRemoteUrl(error: PlaybackException): Boolean {
         val responseCode = findHttpResponseCode(error)
@@ -829,6 +843,14 @@ class VideoPlayerFragment : BaseFragment() {
             Request.Builder().url(sourceUrl).get().apply {
                 if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
                 if (!sourceCookie.isNullOrBlank()) header("Cookie", sourceCookie)
+                // 刷新地址仍属媒体请求：保留同一页面来源的 Referer / Origin。
+                currentPlaybackHeaders.entries.forEach { (name, value) ->
+                    if (name.equals("Referer", ignoreCase = true) ||
+                        name.equals("Origin", ignoreCase = true)
+                    ) {
+                        header(name, value)
+                    }
+                }
             }.build()
         }.getOrNull()
 
@@ -882,7 +904,9 @@ class VideoPlayerFragment : BaseFragment() {
             val freshCookie = CookieManager.getInstance().getCookie(refreshedUrl)
             currentPlaybackHeaders = MediaRequestHeaderPolicy.forPlayback(
                 refreshedFormat.httpHeaders.orEmpty(),
-                freshCookie
+                freshCookie,
+                refreshedFormat.sourcePageUrl,
+                refreshedUrl
             )
             val refreshedUri = Uri.parse(refreshedUrl)
             videoPlayerViewModel.videoUrl.set(refreshedUri)

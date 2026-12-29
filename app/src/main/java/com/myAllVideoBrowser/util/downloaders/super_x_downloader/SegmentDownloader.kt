@@ -6,9 +6,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 
 /**
  * A coroutine-based downloader for individual media segments.
@@ -69,7 +74,10 @@ class SegmentDownloader(
                 if (stagingFile.exists() && !stagingFile.delete()) {
                     throw IOException("Unable to clear stale segment staging file: ${stagingFile.absolutePath}")
                 }
-                AppLogger.d("$logPrefix: Downloading segment $segmentIdentifier from $segmentUrl (Attempt $attempt/$RETRY_COUNT)")
+                AppLogger.d(
+                    "$logPrefix: Downloading segment $segmentIdentifier host=${safeHost(segmentUrl)} " +
+                        "(Attempt $attempt/$RETRY_COUNT) origin=${hasOriginHeader()}"
+                )
                 val bytesCopied = ScopedHttpRequestExecutor.execute(
                     client = client,
                     targetUrl = segmentUrl,
@@ -120,7 +128,11 @@ class SegmentDownloader(
                 }
 
                 lastException = e
-                AppLogger.w("$logPrefix: Failed to download segment $segmentIdentifier on attempt $attempt: ${e.message}")
+                AppLogger.w(
+                    "$logPrefix: Failed to download segment $segmentIdentifier attempt=$attempt " +
+                        "host=${safeHost(segmentUrl)} kind=${classifySegmentFailure(e)} " +
+                        "origin=${hasOriginHeader()} error=${e.javaClass.simpleName}"
+                )
                 deleteStagingFile(stagingFile, e)
 
                 // Don't wait on the last attempt
@@ -133,6 +145,28 @@ class SegmentDownloader(
             "Failed to download segment $segmentIdentifier after $RETRY_COUNT attempts.",
             lastException
         )
+    }
+
+    private fun safeHost(url: String): String = url.toHttpUrlOrNull()?.host ?: "invalid"
+
+    private fun hasOriginHeader(): Boolean =
+        headers.keys.any { it.equals("Origin", ignoreCase = true) }
+
+    private fun classifySegmentFailure(error: Exception): String {
+        val message = error.message.orEmpty()
+        val httpCode = Regex("""\bHTTP\s+(\d{3})\b""").find(message)?.groupValues?.getOrNull(1)
+        return when {
+            httpCode != null -> "http_$httpCode"
+            error is SocketTimeoutException || "timeout" in message.lowercase() -> "timeout"
+            error is SSLException -> "tls_error"
+            error is EOFException || "unexpected end of stream" in message.lowercase() -> "connection_closed"
+            error is SocketException || "connection reset" in message.lowercase() -> "connection_reset"
+            "Unable to create segment output directory" in message ||
+                "Unable to clear stale segment staging file" in message ||
+                "Unable to replace segment file" in message ||
+                "Unable to publish segment file" in message -> "local_io_error"
+            else -> "io_error"
+        }
     }
 
     private fun deleteStagingFile(stagingFile: File, error: Exception?) {

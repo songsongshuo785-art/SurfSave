@@ -12,6 +12,7 @@ import com.myAllVideoBrowser.util.hls_parser.HlsPlaylistParser
 import com.myAllVideoBrowser.util.hls_parser.MpdPlaylistParser
 import com.myAllVideoBrowser.util.media.DownloadStrategy
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.IOException
 import java.time.Duration
@@ -63,12 +64,17 @@ class VideoServiceSuperX(
     ): VideoInfoWrapper? {
         val credentialOriginUrl = url.url.toString()
         val sourceHeaders = url.headers.toMap()
+        val sourcePageUrl = sourceHeaders.entries
+            .firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+            ?.value
+            ?.trim()
+            ?.takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
         val originHeaders = MediaRequestHeaderPolicy.forTarget(
             storedHeaders = sourceHeaders,
             credentialOriginUrl = credentialOriginUrl,
             targetUrl = credentialOriginUrl
         )
-        AppLogger.d("PlaylistService: Fetching manifest from $credentialOriginUrl")
+        AppLogger.d("PlaylistService: Fetching manifest from host=${url.url.host}")
 
         // 1. Fetch the manifest content
         val responsePayload = ScopedHttpRequestExecutor.execute(
@@ -80,7 +86,7 @@ class VideoServiceSuperX(
             val content = response.body.string()
             if (!response.isSuccessful || content.isEmpty()) {
                 throw IOException(
-                    "Failed to download playlist at ${response.request.url}. HTTP ${response.code}"
+                    "Failed to download playlist host=${response.request.url.host}. HTTP ${response.code}"
                 )
             }
             ManifestResponse(
@@ -112,7 +118,8 @@ class VideoServiceSuperX(
                 manifest = manifest,
                 headers = manifestHeaders,
                 requestHeaders = originHeaders,
-                credentialOriginUrl = credentialOriginUrl
+                credentialOriginUrl = credentialOriginUrl,
+                sourcePageUrl = sourcePageUrl
             )
         } else if (isMpd) {
             AppLogger.d("PlaylistService: Detected MPD manifest.")
@@ -124,7 +131,8 @@ class VideoServiceSuperX(
                 manifest = manifest,
                 headers = manifestHeaders,
                 requestHeaders = originHeaders,
-                credentialOriginUrl = credentialOriginUrl
+                credentialOriginUrl = credentialOriginUrl,
+                sourcePageUrl = sourcePageUrl
             )
         } else {
             AppLogger.w("PlaylistService: URL was flagged as a playlist but extension is not .m3u8 or .mpd.")
@@ -142,9 +150,20 @@ class VideoServiceSuperX(
         manifest: HlsPlaylistParser.HlsPlaylist,
         headers: Map<String, String>,
         requestHeaders: Map<String, String>,
-        credentialOriginUrl: String
+        credentialOriginUrl: String,
+        sourcePageUrl: String?
     ): VideoInfoWrapper? {
         val formats = mutableListOf<VideoFormatEntity>()
+        val manifestHeaders = MediaRequestHeaderPolicy.ensureOriginHeader(
+            headers,
+            sourcePageUrl,
+            manifest.baseUri
+        )
+        val resolvedRequestHeaders = MediaRequestHeaderPolicy.ensureOriginHeader(
+            requestHeaders,
+            sourcePageUrl,
+            credentialOriginUrl
+        )
         val title: String
         var duration: Long
         val isLive: Boolean
@@ -155,7 +174,7 @@ class VideoServiceSuperX(
                 // Get duration and live status from the first child playlist
                 val firstMediaPlaylist = fetchFirstMediaPlaylist(
                     manifest = manifest,
-                    headers = requestHeaders,
+                    headers = resolvedRequestHeaders,
                     credentialOriginUrl = credentialOriginUrl
                 )
                 isLive = firstMediaPlaylist?.hasEndList == false
@@ -214,11 +233,12 @@ class VideoServiceSuperX(
                             // We will use the formatId to find these again.
                             videoOnlyUrl = videoUrl,
                             audioOnlyUrl = audioUrl,
-                            httpHeaders = headers,
+                            httpHeaders = manifestHeaders,
                             // Downloading starts from the authenticated entry request, then every
                             // redirect/child/segment re-applies the origin credential boundary.
                             manifestRequestUrl = credentialOriginUrl,
-                            manifestRequestHeaders = requestHeaders,
+                            manifestRequestHeaders = resolvedRequestHeaders,
+                            sourcePageUrl = sourcePageUrl,
                             height = height,
                             width = width,
                             bitrate = combinedBitrate,
@@ -256,9 +276,10 @@ class VideoServiceSuperX(
                         url = manifest.baseUri,
                         manifestUrl = manifest.baseUri,
                         protocol = "m3u8_native",
-                        httpHeaders = headers,
+                        httpHeaders = manifestHeaders,
                         manifestRequestUrl = credentialOriginUrl,
-                        manifestRequestHeaders = requestHeaders,
+                        manifestRequestHeaders = resolvedRequestHeaders,
+                        sourcePageUrl = sourcePageUrl,
                         height = inferredHeight,
                         width = 0,
                         duration = duration
@@ -295,8 +316,19 @@ class VideoServiceSuperX(
         manifest: MpdPlaylistParser.MpdManifest,
         headers: Map<String, String>,
         requestHeaders: Map<String, String>,
-        credentialOriginUrl: String
+        credentialOriginUrl: String,
+        sourcePageUrl: String?
     ): VideoInfoWrapper? {
+        val manifestHeaders = MediaRequestHeaderPolicy.ensureOriginHeader(
+            headers,
+            sourcePageUrl,
+            manifest.baseUri
+        )
+        val resolvedRequestHeaders = MediaRequestHeaderPolicy.ensureOriginHeader(
+            requestHeaders,
+            sourcePageUrl,
+            credentialOriginUrl
+        )
         // 1. Detect if the stream is live. This is the primary indicator.
         val isLive = manifest.type == "dynamic"
 
@@ -331,9 +363,10 @@ class VideoServiceSuperX(
                 url = manifest.baseUri, // The download URL is always the manifest URL
                 manifestUrl = manifest.baseUri,
                 protocol = "http_dash_segments",
-                httpHeaders = headers,
+                httpHeaders = manifestHeaders,
                 manifestRequestUrl = credentialOriginUrl,
-                manifestRequestHeaders = requestHeaders,
+                manifestRequestHeaders = resolvedRequestHeaders,
+                sourcePageUrl = sourcePageUrl,
                 height = rep.height,
                 width = rep.width,
                 bitrate = rep.bandwidth,

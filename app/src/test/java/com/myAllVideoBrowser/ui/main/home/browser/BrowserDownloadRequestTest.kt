@@ -26,6 +26,27 @@ class BrowserDownloadRequestTest {
     }
 
     @Test
+    fun directMediaCandidate_addsOriginForCrossOriginPage() {
+        val request = BrowserDownloadRequest(
+            url = "https://cdn.hdcdn.store/video-1268900.mp4",
+            pageUrl = "https://hsex.men/video-1268900.htm",
+            headers = mapOf(
+                "Referer" to "https://hsex.men/video-1268900.htm",
+                "User-Agent" to "SurfSave"
+            ),
+            contentDisposition = null,
+            mimeType = "video/mp4",
+            contentLength = 1024L,
+            suggestedFileName = "video.mp4"
+        )
+
+        val info = requireNotNull(request.toDirectMediaVideoInfo())
+        val headers = info.formats.formats.single().httpHeaders.orEmpty()
+        assertEquals("https://hsex.men", headers["Origin"])
+        assertEquals("https://hsex.men/video-1268900.htm", headers["Referer"])
+    }
+
+    @Test
     fun imageAttachment_createsDirectImageCandidate() {
         val request = BrowserDownloadRequest(
             url = "https://cdn.example/download?id=cover",
@@ -246,7 +267,11 @@ class BrowserDownloadRequestTest {
         )
 
         val info = requireNotNull(request.toDirectMediaVideoInfo())
-        assertEquals(setOf("User-Agent", "Referer", "Cookie"), info.downloadUrls.single().headers.keys)
+        assertEquals(
+            setOf("User-Agent", "Referer", "Cookie", "Origin"),
+            info.downloadUrls.single().headers.keys
+        )
+        assertEquals("https://page.example", info.downloadUrls.single().headers["Origin"])
         assertEquals(info.downloadUrls.single().headers, info.formats.formats.single().httpHeaders)
     }
 

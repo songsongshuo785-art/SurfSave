@@ -5,6 +5,7 @@ import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.FileNameCleaner
+import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.media.DownloadStrategy
 import java.net.URI
 import java.util.Locale
@@ -135,7 +136,11 @@ data class BrowserDownloadRequest(
             ?: runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: "download"
         val safeTitle = FileNameCleaner.cleanFileName(rawTitle).ifBlank { "download" }
-        val downloadHeaders = allowedDownloadHeaders()
+        val downloadHeaders = MediaRequestHeaderPolicy.ensureOriginHeader(
+            allowedDownloadHeaders(),
+            pageUrl,
+            url
+        )
         val requestData = DownloadRequestData(url = url, headers = downloadHeaders)
         val format = VideoFormatEntity(
             formatId = "direct",

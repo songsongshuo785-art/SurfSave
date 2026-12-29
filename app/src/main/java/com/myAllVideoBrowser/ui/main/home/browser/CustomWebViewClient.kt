@@ -28,11 +28,15 @@ import com.myAllVideoBrowser.ui.main.home.browser.webTab.WebTab
 import com.myAllVideoBrowser.ui.main.home.browser.webTab.WebTabViewModel
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.CookieUtils
+import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.SingleLiveEvent
 import io.reactivex.rxjava3.disposables.Disposable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 
 class CustomWebViewClient(
     private val tabViewModel: WebTabViewModel,
@@ -146,10 +150,21 @@ class CustomWebViewClient(
 
         if (inspection.shouldInspectMedia) {
             val requestWithCookies = try {
-                CookieUtils.webResourceRequestToOkHttpRequest(request)
+                withPageOrigin(
+                    CookieUtils.webResourceRequestToOkHttpRequest(request),
+                    pageUrl,
+                    url
+                )
             } catch (_: Throwable) {
                 null
             }
+            AppLogger.d(
+                "DETECTION_SOURCE: source=webview_intercept " +
+                    "pageHost=${pageUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                    "mediaHost=${request.url.host ?: "unknown"} " +
+                    "stream=${inspection.shouldCheckStream} regular=${inspection.shouldCheckRegular} " +
+                    "headers=${requestWithCookies?.headers?.names()?.sorted()?.joinToString(",")?.ifBlank { "none" } ?: "none"}"
+            )
             when {
 
                 inspection.shouldCheckStream -> {
@@ -200,6 +215,16 @@ class CustomWebViewClient(
         }
 
         return null
+    }
+
+    /** 为原生 OkHttp 媒体检测请求补齐页面 Origin（在 WebView 请求头缺失时）。 */
+    private fun withPageOrigin(request: Request, pageUrl: String, mediaUrl: String): Request {
+        val headers = MediaRequestHeaderPolicy.ensureOriginHeader(
+            request.headers.toMap(),
+            pageUrl,
+            mediaUrl
+        )
+        return request.newBuilder().headers(headers.toHeaders()).build()
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
