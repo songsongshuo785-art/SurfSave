@@ -6,12 +6,14 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import com.myAllVideoBrowser.contentblock.ContentBlockManager
 import com.myAllVideoBrowser.contentblock.ContentBlockUpdateWorker
+import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.repository.ProgressRepository
 import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.NotificationsHelper
 import com.myAllVideoBrowser.util.SharedPrefHelper
 import com.myAllVideoBrowser.util.downloaders.DownloadQueueManager
 import com.myAllVideoBrowser.util.downloaders.DownloadTaskLogger
+import com.myAllVideoBrowser.util.downloaders.DownloadWorkReference
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.GenericDownloadWorker
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.GenericDownloadWorkerWrapper
 import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
@@ -30,6 +32,9 @@ class DaggerWorkerFactory @Inject constructor(
     private val downloadTaskLogger: DownloadTaskLogger,
     private val contentBlockManager: ContentBlockManager
 ) : WorkerFactory() {
+
+    internal fun claimedTask(id: String): ProgressInfo? =
+        progress.getProgressInfoById(id)?.takeIf(DownloadWorkReference::isActive)
 
     override fun createWorker(
         appContext: Context, workerClassName: String, workerParameters: WorkerParameters

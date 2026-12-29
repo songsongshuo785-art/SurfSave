@@ -2,9 +2,11 @@ package com.myAllVideoBrowser.ui.main.home.browser.webTab
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,15 +14,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
-import android.content.res.ColorStateList
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.LayoutInflater
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
-import android.app.ActivityOptions
-import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -33,8 +33,8 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
-import androidx.activity.addCallback
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.widget.ListPopupWindow
@@ -68,19 +68,18 @@ import com.myAllVideoBrowser.R
 import com.myAllVideoBrowser.contentblock.ContentBlockCoordinator
 import com.myAllVideoBrowser.contentblock.web.ContentBlockWebController
 import com.myAllVideoBrowser.data.local.room.entity.HistoryItem
-import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.databinding.FragmentWebTabBinding
+import com.myAllVideoBrowser.ui.component.adapter.DownloadTabListener
 import com.myAllVideoBrowser.ui.component.adapter.SuggestionTabListener
 import com.myAllVideoBrowser.ui.component.adapter.TabSuggestionAdapter
-import com.myAllVideoBrowser.ui.component.adapter.DownloadTabListener
 import com.myAllVideoBrowser.ui.main.home.browser.BaseWebTabFragment
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserBackPolicy
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadCoordinator
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadPlan
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadRequest
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserPopupRedirectGuard
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserListener
+import com.myAllVideoBrowser.ui.main.home.browser.BrowserPopupRedirectGuard
 import com.myAllVideoBrowser.ui.main.home.browser.CurrentTabIndexProvider
 import com.myAllVideoBrowser.ui.main.home.browser.CustomWebChromeClient
 import com.myAllVideoBrowser.ui.main.home.browser.CustomWebViewClient
@@ -95,73 +94,67 @@ import com.myAllVideoBrowser.ui.main.home.browser.PageTabProvider
 import com.myAllVideoBrowser.ui.main.home.browser.TAB_ID_KEY
 import com.myAllVideoBrowser.ui.main.home.browser.TAB_INDEX_KEY
 import com.myAllVideoBrowser.ui.main.home.browser.TabManagerProvider
-import com.myAllVideoBrowser.ui.main.home.browser.WorkerEventProvider
 import com.myAllVideoBrowser.ui.main.home.browser.WebTabBackAction
 import com.myAllVideoBrowser.ui.main.home.browser.WebViewMediaController
+import com.myAllVideoBrowser.ui.main.home.browser.WorkerEventProvider
 import com.myAllVideoBrowser.ui.main.home.browser.detectedVideos.DetectedMediaPanelRegistry
 import com.myAllVideoBrowser.ui.main.home.browser.detectedVideos.DetectedVideosTabFragment
 import com.myAllVideoBrowser.ui.main.home.browser.detectedVideos.PageMediaMetadataParser
 import com.myAllVideoBrowser.ui.main.home.browser.detectedVideos.VideoDetectionTabViewModel
-import com.myAllVideoBrowser.ui.main.player.VideoPlayerActivity
-import com.myAllVideoBrowser.ui.main.player.VideoPlayerFragment
 import com.myAllVideoBrowser.ui.main.player.ExternalPlaybackIntentFactory
-import com.myAllVideoBrowser.ui.main.player.PlaybackMediaKind
-import com.myAllVideoBrowser.ui.main.player.PlaybackMediaKindResolver
-import com.myAllVideoBrowser.ui.main.player.PlaybackMediaIdentity
 import com.myAllVideoBrowser.ui.main.player.PlaybackTarget
 import com.myAllVideoBrowser.ui.main.player.PlaybackTargetMenuAdapter
 import com.myAllVideoBrowser.ui.main.player.PlaybackTargetMenuItem
 import com.myAllVideoBrowser.ui.main.player.PlaybackTargetResolver
 import com.myAllVideoBrowser.ui.main.player.PlaybackTargetStore
+import com.myAllVideoBrowser.ui.main.player.VideoPlayerActivity
+import com.myAllVideoBrowser.ui.main.player.VideoPlayerFragment
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.AppUtil
 import com.myAllVideoBrowser.util.BrowserSavedStateBudget
 import com.myAllVideoBrowser.util.BrowserSavedStateSchema
 import com.myAllVideoBrowser.util.BrowserWebViewStateMeta
 import com.myAllVideoBrowser.util.BrowserWebViewStateRestorePolicy
 import com.myAllVideoBrowser.util.BrowserWebViewStateStore
-import com.myAllVideoBrowser.util.ParcelWebViewStateCodec
-import com.myAllVideoBrowser.util.RestoredHistoryFacts
-import com.myAllVideoBrowser.util.AppUtil
 import com.myAllVideoBrowser.util.FileNameCleaner
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
-import com.myAllVideoBrowser.util.PlaybackRequestContextPolicy
+import com.myAllVideoBrowser.util.ParcelWebViewStateCodec
+import com.myAllVideoBrowser.util.RestoredHistoryFacts
 import com.myAllVideoBrowser.util.SiteDataCleaner
 import com.myAllVideoBrowser.util.SiteOrigin
 import com.myAllVideoBrowser.util.VideoFormatUi
 import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
 import com.myAllVideoBrowser.util.media.ContentType
-import com.myAllVideoBrowser.util.media.DownloadStrategy
-import com.myAllVideoBrowser.util.media.DownloadStrategyResolver
+import com.myAllVideoBrowser.util.media.MediaSelection
 import com.myAllVideoBrowser.util.network.BrowserUserAgent
+import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
+import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.myAllVideoBrowser.util.site_adapters.FilterPanelStateBridge
 import com.myAllVideoBrowser.util.site_adapters.KvsFlashvarsAdapter
 import com.myAllVideoBrowser.util.site_adapters.Rule34FilterPanelProbe
 import com.myAllVideoBrowser.util.site_adapters.SiteScrollGesturePolicy
+import com.myAllVideoBrowser.util.telegram.TelegramImportSession
 import com.myAllVideoBrowser.util.telegram.TelegramPostResolver
 import com.myAllVideoBrowser.util.telegram.TelegramPostUrl
-import com.myAllVideoBrowser.util.telegram.TelegramImportSession
-import com.myAllVideoBrowser.util.telegram.TelegramDownloadPolicy
-import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
-import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Headers.Companion.toHeaders
-import okhttp3.Request
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 
 class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
 
@@ -2114,51 +2107,19 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         format: String,
         isForce: Boolean
     ): BrowserPlaybackRequest? {
-        val selectedFormat = VideoFormatUi.findFormat(videoInfo, format)
-        val mediaUrl = selectedFormat?.url?.takeIf { it.isNotBlank() }
-            ?: selectedFormat?.manifestUrl?.takeIf { it.isNotBlank() }
-        if (selectedFormat == null || mediaUrl == null) {
-            Toast.makeText(
-                requireContext(),
-                getString(R.string.player_playback_error),
-                Toast.LENGTH_SHORT
-            ).show()
-            return null
+        val request = BrowserPlaybackRequest.create(videoInfo, format, isForce) { url ->
+            CookieManager.getInstance().getCookie(url)
         }
-        val headerGroups = PlaybackRequestContextPolicy.resolveHeaderGroups(
-            format = selectedFormat,
-            originalUrl = videoInfo.originalUrl,
-            detectedBySuperX = videoInfo.isDetectedBySuperX,
-            mediaUrl = mediaUrl,
-            freshCookie = { url -> CookieManager.getInstance().getCookie(url) },
-            forceEmpty = isForce
-        )
-        val sourcePageUrl = headerGroups.sourcePageUrl
-        val manifestEntryUrl = headerGroups.manifestEntryUrl
-        val manifestEntryHeaders = headerGroups.manifestEntryHeaders
-        val playbackHeaders = headerGroups.mediaHeaders
-        AppLogger.d(
-            "PLAYBACK_HEADERS: mediaHost=${mediaUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
-                "entryHost=${manifestEntryUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
-                "pageHost=${(sourcePageUrl.ifBlank { videoInfo.originalUrl }).toHttpUrlOrNull()?.host ?: "unknown"} " +
-                "headers=${playbackHeaders.keys.sorted().joinToString(",").ifBlank { "none" }} " +
-                "entryHeaders=${manifestEntryHeaders.keys.sorted().joinToString(",").ifBlank { "none" }}"
-        )
-        return BrowserPlaybackRequest(
-            title = videoInfo.title,
-            mediaUrl = mediaUrl,
-            playbackHeadersJson = JSONObject(playbackHeaders).toString(),
-            manifestEntryUrl = manifestEntryUrl,
-            manifestEntryHeadersJson = JSONObject(manifestEntryHeaders).toString(),
-            mediaKind = PlaybackMediaKindResolver.resolve(selectedFormat),
-            formatId = selectedFormat.formatId.orEmpty(),
-            height = selectedFormat.height,
-            sourcePageUrl = sourcePageUrl,
-            mediaIdentity = PlaybackMediaIdentity.fromVideoInfo(videoInfo),
-            detectedBySuperX = videoInfo.isDetectedBySuperX,
-            extractedAt = System.currentTimeMillis(),
-            isLive = videoInfo.isLive
-        )
+        if (request == null) {
+            Toast.makeText(requireContext(), R.string.player_playback_error, Toast.LENGTH_SHORT).show()
+        } else {
+            AppLogger.d(
+                "PLAYBACK_HEADERS: mediaHost=${request.mediaUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                    "entryHost=${request.manifestEntryUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                    "kind=${request.mediaKind} superX=${request.detectedBySuperX}"
+            )
+        }
+        return request
     }
 
     private fun launchBuiltInPlayer(
@@ -2177,6 +2138,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             putExtra(VideoPlayerFragment.VIDEO_FORMAT_ID, request.formatId)
             putExtra(VideoPlayerFragment.VIDEO_FORMAT_HEIGHT, request.height)
             putExtra(VideoPlayerFragment.VIDEO_PAGE_URL, request.sourcePageUrl)
+            putExtra(VideoPlayerFragment.VIDEO_EXTRACTOR_INPUT_URL, request.extractorInputUrl)
             putExtra(VideoPlayerFragment.VIDEO_MANIFEST_ENTRY_URL, request.manifestEntryUrl)
             putExtra(
                 VideoPlayerFragment.VIDEO_MANIFEST_ENTRY_HEADERS,
@@ -2367,72 +2329,18 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             .show()
     }
 
-    private data class BrowserPlaybackRequest(
-        val title: String,
-        val mediaUrl: String,
-        val playbackHeadersJson: String,
-        val manifestEntryUrl: String,
-        val manifestEntryHeadersJson: String,
-        val mediaKind: PlaybackMediaKind,
-        val formatId: String,
-        val height: Int,
-        /** 来源网页地址；SuperX 未记录来源页时为空，绝不拿清单地址冒充。 */
-        val sourcePageUrl: String,
-        val mediaIdentity: String,
-        val detectedBySuperX: Boolean,
-        val extractedAt: Long,
-        /** 业务层直播判定，来自 `VideoInfo.isLive`。 */
-        val isLive: Boolean
-    )
-
     private fun onVideoDownloadPropagate(
         videoInfo: VideoInfo, videoTitle: String, format: String
     ) {
-        val selectedFormat = VideoFormatUi.findFormat(videoInfo, format)
-            ?: videoInfo.formats.formats.firstOrNull()
-
-        // 必须基于 prepare 之后的 format 做策略解析：Telegram 策略会清空所有 URL 并转成 YTDLP，
-        // 若拿“改造前”的 format 解析，会把 YTDLP 覆盖回 DIRECT。
-        val prepared = selectedFormat?.let {
-            TelegramDownloadPolicy.prepareFormatForQueue(videoInfo.originalUrl, it)
+        val selection = MediaSelection.fromCandidate(videoInfo, format, forQueue = true)
+        if (selection == null) {
+            AppLogger.w("DOWNLOAD_SELECTION: invalid or no longer available")
+            Toast.makeText(requireContext(), R.string.browser_download_failed, Toast.LENGTH_SHORT).show()
+            return
         }
-        val resolution = prepared?.let { DownloadStrategyResolver.resolve(videoInfo, it) }
-        val strategy = resolution?.strategy
-
-        val stamped = prepared?.let { fmt ->
-            fmt.copy(
-                downloadStrategy = requireNotNull(strategy).name,
-                sourcePageUrl = fmt.sourcePageUrl
-                    ?: videoInfo.originalUrl.takeIf { it.isNotBlank() },
-                extractorInputUrl = when {
-                    strategy != DownloadStrategy.YTDLP_FORMAT &&
-                        strategy != DownloadStrategy.PAGE_EXTRACTOR -> null
-
-                    !fmt.extractorInputUrl.isNullOrBlank() -> fmt.extractorInputUrl
-                    else -> resolution.extractorInputUrl
-                }
-            )
-        }
-
-        val info = videoInfo.copy(
-            id = UUID.randomUUID().toString(),
-            title = FileNameCleaner.cleanFileName(videoTitle),
-            formats = VideFormatEntityList(listOfNotNull(stamped)),
-            // legacy compatibility mirror / UI hint：下载路由的权威只有 DownloadEngineKindResolver，
-            // 这两个旧标记只镜像 selected format 的实际执行策略，不再参与控制逻辑。
-            isRegularDownload = if (strategy != null) {
-                strategy == DownloadStrategy.DIRECT_HTTP
-            } else {
-                videoInfo.isRegularDownload
-            },
-            isDetectedBySuperX = if (strategy != null) {
-                strategy == DownloadStrategy.HLS_MANIFEST || strategy == DownloadStrategy.DASH_MANIFEST
-            } else {
-                videoInfo.isDetectedBySuperX
-            }
+        mainActivity.mainViewModel.downloadVideoEvent.value = selection.queueSnapshot(
+            videoInfo, UUID.randomUUID().toString(), FileNameCleaner.cleanFileName(videoTitle)
         )
-
-        mainActivity.mainViewModel.downloadVideoEvent.value = info
     }
 
     /**

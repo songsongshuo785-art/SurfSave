@@ -512,6 +512,7 @@ class DownloadQueueManager @Inject constructor(
             } else {
                 task.copy(
                     downloadStatus = VideoTaskState.PREPARE,
+                    executionToken = UUID.randomUUID().toString(),
                     startedAt = if (task.startedAt == 0L) now else task.startedAt,
                     logPath = logPath
                 ).also(progressRepository::saveProgressInfo)

@@ -3,6 +3,7 @@ package com.myAllVideoBrowser.util.downloaders
 import android.content.Context
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.util.downloaders.custom_downloader.CustomRegularDownloader
+import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader.DownloaderActions
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.SuperXDownloader
 import com.myAllVideoBrowser.util.downloaders.youtubedl_downloader.YoutubeDlDownloader
 import javax.inject.Inject
@@ -12,8 +13,8 @@ import javax.inject.Singleton
 class DownloadEngineRouter @Inject constructor() {
     fun start(context: Context, task: ProgressInfo) {
         when (DownloadEngineKindResolver.kindOf(task)) {
-            DownloadEngineKind.REGULAR -> CustomRegularDownloader.startDownload(context, task.videoInfo)
-            DownloadEngineKind.SUPERX -> SuperXDownloader.startDownload(context, task.videoInfo)
+            DownloadEngineKind.REGULAR -> CustomRegularDownloader.enqueueClaimed(context, task, DownloaderActions.DOWNLOAD)
+            DownloadEngineKind.SUPERX -> SuperXDownloader.enqueueClaimed(context, task, DownloaderActions.DOWNLOAD)
             DownloadEngineKind.YTDLP -> YoutubeDlDownloader.startDownload(context, task)
         }
     }

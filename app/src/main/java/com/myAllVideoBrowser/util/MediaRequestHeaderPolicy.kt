@@ -40,7 +40,7 @@ object MediaRequestHeaderPolicy {
         val sameOrigin = isSameOrigin(sourceUrl, mediaUrl)
         val result = linkedMapOf<String, String>()
         sourceHeaders.forEach { (name, value) ->
-            if (sameOrigin || name.lowercase() !in originBoundHeaderNames) {
+            if (sameOrigin || name.trim().lowercase() !in originBoundHeaderNames) {
                 putSanitized(result, name, value)
             }
         }
@@ -73,7 +73,7 @@ object MediaRequestHeaderPolicy {
         val sameOrigin = isSameOrigin(credentialOriginUrl, targetUrl)
         val result = linkedMapOf<String, String>()
         storedHeaders.forEach { (name, value) ->
-            if (sameOrigin || name.lowercase() !in originBoundHeaderNames) {
+            if (sameOrigin || name.trim().lowercase() !in originBoundHeaderNames) {
                 putSanitized(result, name, value)
             }
         }

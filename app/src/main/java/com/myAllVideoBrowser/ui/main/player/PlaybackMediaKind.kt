@@ -1,6 +1,7 @@
 package com.myAllVideoBrowser.ui.main.player
 
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
+import com.myAllVideoBrowser.util.media.DownloadStrategy
 import java.util.Locale
 
 enum class PlaybackMediaKind {
@@ -17,6 +18,8 @@ enum class PlaybackMediaKind {
 
 object PlaybackMediaKindResolver {
     fun resolve(format: VideoFormatEntity): PlaybackMediaKind {
+        if (format.downloadStrategy == DownloadStrategy.HLS_MANIFEST.name) return PlaybackMediaKind.HLS
+        if (format.downloadStrategy == DownloadStrategy.DASH_MANIFEST.name) return PlaybackMediaKind.DASH
         if (format.isM3u8) return PlaybackMediaKind.HLS
         if (format.isMpd) return PlaybackMediaKind.DASH
 
@@ -43,14 +46,13 @@ object PlaybackFormatRefreshMatcher {
         height: Int,
         mediaKind: PlaybackMediaKind
     ): VideoFormatEntity? {
-        formats.firstOrNull {
-            formatId.isNotBlank() && it.formatId == formatId && !it.url.isNullOrBlank()
-        }?.let { return it }
-
         val matchingKind = formats.filter {
-            !it.url.isNullOrBlank() &&
-                (mediaKind == PlaybackMediaKind.AUTO || PlaybackMediaKindResolver.resolve(it) == mediaKind)
+            (!it.url.isNullOrBlank() || !it.manifestUrl.isNullOrBlank()) &&
+                PlaybackMediaKindResolver.resolve(it) == mediaKind
         }
+        val sameId = matchingKind.filter { formatId.isNotBlank() && it.formatId == formatId }
+        sameId.firstOrNull { height > 0 && it.height == height }?.let { return it }
+        sameId.firstOrNull()?.let { return it }
         return matchingKind.firstOrNull { height > 0 && it.height == height }
             ?: matchingKind.maxByOrNull { it.height }
     }

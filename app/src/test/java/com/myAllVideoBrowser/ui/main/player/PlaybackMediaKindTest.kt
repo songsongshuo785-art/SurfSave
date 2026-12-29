@@ -6,6 +6,27 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class PlaybackMediaKindTest {
+    @Test fun autoRefreshKeepsTheDirectFormatEvenWhenIdsCollide() {
+        val direct = VideoFormatEntity(formatId = "720", url = "https://cdn.example/video.mp4", height = 720)
+        val other = direct.copy(url = "https://cdn.example/index.m3u8")
+        assertSame(direct, PlaybackFormatRefreshMatcher.find(
+            listOf(other, direct), "720", 720, PlaybackMediaKind.AUTO
+        ))
+        assertEquals(null, PlaybackFormatRefreshMatcher.find(listOf(other), "720", 720, PlaybackMediaKind.AUTO))
+    }
+
+    @Test fun authorizationRefreshUsesTheSelectedExtractorInsteadOfTheMergedPage() {
+        for (status in listOf(401, 403)) {
+            assertEquals(PlaybackFailureKind.HTTP_AUTHORIZATION, PlaybackFailureClassifier.classify("", status))
+            val target = PlaybackRefreshSourceResolver.resolve(
+                PlaybackRefreshPlanResolver.resolve(false, PlaybackMediaKind.HLS),
+                "https://page.example/", "https://other.example/a", "https://cdn.example/playlist",
+                "https://extract.example/post"
+            )
+            assertEquals("https://extract.example/post", target)
+        }
+    }
+
     @Test
     fun noExtensionStream_usesYtDlpProtocol() {
         assertEquals(

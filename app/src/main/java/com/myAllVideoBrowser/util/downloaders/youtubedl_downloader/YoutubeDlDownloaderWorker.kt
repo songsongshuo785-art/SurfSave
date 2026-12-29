@@ -4,19 +4,21 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Base64
 import androidx.work.WorkerParameters
+import com.google.gson.Gson
 import com.myAllVideoBrowser.DLApplication
-import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.model.Proxy
+import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
+import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.CookieUtils
+import com.myAllVideoBrowser.util.FileUtil
+import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
+import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
 import com.myAllVideoBrowser.util.downloaders.DownloadTaskLogger
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.GenericDownloadWorkerWrapper
-import com.google.gson.Gson
-import com.myAllVideoBrowser.util.AppLogger
-import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.media.FormatCodecEvidence
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -30,7 +32,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 internal fun dispatchYoutubeDlInitializationTerminalCommit(
     terminalEffectsAvailable: Boolean,
@@ -46,6 +50,8 @@ internal fun dispatchYoutubeDlInitializationTerminalCommit(
 
 class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParameters) :
     GenericDownloadWorkerWrapper(appContext, workerParams) {
+    internal override val engine = DownloadEngineKind.YTDLP
+
     companion object {
         const val IS_FINISHED_DOWNLOAD_ACTION_ERROR_KEY = "IS_FINISHED_DOWNLOAD_ACTION_ERROR_KEY"
         const val DOWNLOAD_FILENAME_KEY = "download_filename"
@@ -74,8 +80,8 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
     @Volatile
     var time = 0L
 
-    override suspend fun doWork(): Result {
-        return suspendCancellableCoroutine { continuation ->
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine<Result> { continuation ->
             workerContinuation = continuation
             continuation.invokeOnCancellation { onWorkCancelled() }
             try {
@@ -100,6 +106,10 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
                 val action = inputData.getString(GenericDownloader.Constants.ACTION_KEY)
                     ?.takeIf { it.isNotBlank() }
                     ?: throw IllegalArgumentException("yt-dlp action is missing")
+                if (!restoreExecution(action)) {
+                    completeWorker(Result.success())
+                    return@suspendCancellableCoroutine
+                }
                 handleAction(
                     action,
                     getTaskFromInput(),
@@ -164,8 +174,10 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
         task: VideoTaskItem, isContinue: Boolean = false
     ) {
         downloadTaskLogger.info(taskId, "yt-dlp execution started for ${task.fileName}")
-        val vFormat = deserializeVideoFormat()
-        val url = inputData.getString(GenericDownloader.Constants.ORIGIN_KEY)
+        val payload = restoredPayload
+        val vFormat = if (payload == null) deserializeVideoFormat()
+            else requireNotNull(payload.selection).format()
+        val url = payload?.url ?: inputData.getString(GenericDownloader.Constants.ORIGIN_KEY)
             ?.takeIf { it.isNotBlank() }
             ?: inputData.getString(GenericDownloader.Constants.URL_KEY)
                 ?.takeIf { it.isNotBlank() }
@@ -377,11 +389,9 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
 
         request.addOption("-o", youtubeDlOutputTemplate(tmpFile, fileName))
 
-        vFormat.httpHeaders?.forEach {
-            if (it.key != "Cookie") {
-                request.addOption("--add-header", "${it.key}:${it.value}")
-            }
-        }
+        // --add-header applies to every request the extractor makes, including other hosts.
+        MediaRequestHeaderPolicy.forTarget(vFormat.httpHeaders.orEmpty(), "", vFormat.url.orEmpty())
+            .forEach { (name, value) -> request.addOption("--add-header", "$name:$value") }
     }
 
     @SuppressLint("CheckResult")
@@ -730,7 +740,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
     }
 
     private fun handleInitializationFailure(error: Throwable) {
-        AppLogger.e("yt-dlp worker initialization failed for $taskId", error)
+        AppLogger.e("yt-dlp worker initialization failed for $taskId error=${error.javaClass.simpleName}")
         try {
             val action = inputData.getString(GenericDownloader.Constants.ACTION_KEY).orEmpty()
             if (taskId.isBlank() || executionToken.isBlank()) {

@@ -10,6 +10,7 @@ import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.DownloadedMediaValidator
 import com.myAllVideoBrowser.util.ErrorLogRecorder
 import com.myAllVideoBrowser.util.FileUtil
+import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
@@ -22,12 +23,7 @@ import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdDow
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdLiveDownloader
 import com.myAllVideoBrowser.util.hls_parser.HlsPlaylistParser
 import com.myAllVideoBrowser.util.hls_parser.MpdPlaylistParser
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
+import com.myAllVideoBrowser.util.media.DownloadStrategy
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -37,9 +33,17 @@ import kotlin.collections.filter
 import kotlin.collections.first
 import kotlin.collections.flatMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters) :
     GenericDownloadWorkerWrapper(appContext, workerParams) {
+    internal override val engine = DownloadEngineKind.SUPERX
+
 
     @Volatile
     private lateinit var taskId: String
@@ -93,7 +97,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     } else {
                         AppLogger.d("SuperX (Live): No active worker found. Starting a merge-only job.")
                         when {
-                            !inputData.getBoolean(GenericDownloader.Constants.IS_LIVE, false) -> {
+                            !isLiveInput -> {
                                 finishWork(task.also {
                                     it.taskState = VideoTaskState.ERROR
                                     it.errorMessage = "Stop and save is only supported for live downloads."
@@ -125,13 +129,13 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
 
     private fun startDownload(task: VideoTaskItem, headersRaw: Map<String, String>) {
-        val taskDuration = inputData.getLong(GenericDownloader.Constants.DURATION, 0)
-        AppLogger.d("Custom M3U8/MPD: Starting download for initial taskId: $taskId with duration: $taskDuration\ntask: $task")
+        val taskDuration = restoredPayload?.duration ?: inputData.getLong(GenericDownloader.Constants.DURATION, 0)
+        AppLogger.d("Custom M3U8/MPD: Starting download for initial taskId: $taskId with duration: $taskDuration")
         downloadTaskLogger.info(taskId, "SuperX download started: ${task.fileName}")
 
-        val headers = decodeCookieHeader(headersRaw)
+        val headers = if (restoredPayload != null) headersRaw else decodeCookieHeader(headersRaw)
 
-        val isLive = inputData.getBoolean(GenericDownloader.Constants.IS_LIVE, false)
+        val isLive = isLiveInput
 
         // 先前台化，再联网解析 manifest：后台配额/进程回收不会在 manifest 请求阶段把任务掐掉。
         showProgress(task.also { it.mId = taskId }, Progress(0, 0))
@@ -191,7 +195,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                             isOnMerge = true
                         )
                     },
-                    videoCodec = inputData.getString(GenericDownloader.Constants.VIDEO_CODEC),
+                    videoCodec = selectedVideoCodec,
                     mergeOnly = mergeOnly
                 )
 
@@ -269,7 +273,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
             }
         }
 
-        val selectedFormatId = inputData.getString(GenericDownloader.Constants.SELECTED_FORMAT_ID)
+        val selectedFormatId = selectedInputFormatId
             ?: throw IOException("No selected format ID was provided to the worker.")
 
         val initialPlaylist = fetchAndParse(playlistUrl)
@@ -346,7 +350,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                         )
                     },
                     threadCount = sharedPrefHelper.getM3u8DownloaderThreadCount(),
-                    videoCodec = inputData.getString(GenericDownloader.Constants.VIDEO_CODEC)
+                    videoCodec = selectedVideoCodec
                 )
 
                 // 2. Execute the download. This one method handles both segment and BaseURL logic.
@@ -434,7 +438,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                             isOnMerge = true
                         )
                     },
-                    videoCodec = inputData.getString(GenericDownloader.Constants.VIDEO_CODEC),
+                    videoCodec = selectedVideoCodec,
                     mergeOnly = mergeOnly
                 )
 
@@ -519,7 +523,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                 .flatMap { it.representations }
 
         // 1. Get the selected format ID from the worker's input data.
-        val selectedFormatId = inputData.getString(GenericDownloader.Constants.SELECTED_FORMAT_ID)
+        val selectedFormatId = selectedInputFormatId
         AppLogger.d("MPD: User selected format ID: $selectedFormatId")
 
         if (selectedFormatId == null) {
@@ -598,7 +602,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                         )
                     },
                     threadCount = sharedPrefHelper.getM3u8DownloaderThreadCount(),
-                    videoCodec = inputData.getString(GenericDownloader.Constants.VIDEO_CODEC)
+                    videoCodec = selectedVideoCodec
                 )
 
                 // 2. Execute the download. This suspend fun handles everything.
@@ -673,7 +677,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         }
 
         // 1. Get the selected format ID from the worker's input data.
-        val selectedFormatId = inputData.getString(GenericDownloader.Constants.SELECTED_FORMAT_ID)
+        val selectedFormatId = selectedInputFormatId
         AppLogger.d("HLS: User selected format ID: $selectedFormatId")
 
         if (selectedFormatId == null) {
@@ -963,7 +967,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
     }
 
     private fun showProgress(taskItem: VideoTaskItem, progress: Progress) {
-        val isLive = inputData.getBoolean(GenericDownloader.Constants.IS_LIVE, false)
+        val isLive = isLiveInput
 
         if (isLive) {
             val downloadedDuration = taskItem.accumulatedDuration
@@ -1079,11 +1083,22 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         }
     }
 
+    private val isLiveInput get() = restoredPayload?.live
+        ?: inputData.getBoolean(GenericDownloader.Constants.IS_LIVE, false)
+    private val selectedVideoCodec get() = if (restoredPayload != null) {
+        restoredPayload?.selection?.format()?.vcodec
+    } else inputData.getString(GenericDownloader.Constants.VIDEO_CODEC)
+    private val selectedInputFormatId get() = if (restoredPayload != null) {
+        restoredPayload?.selection?.format()?.formatId
+    } else inputData.getString(GenericDownloader.Constants.SELECTED_FORMAT_ID)
+
     private fun isHlsPlaylist(): Boolean {
+        restoredPayload?.let { return it.selection?.strategy == DownloadStrategy.HLS_MANIFEST }
         return inputData.getBoolean(GenericDownloader.Constants.IS_M3U8, false)
     }
 
     private fun isMpdPlaylist(): Boolean {
+        restoredPayload?.let { return it.selection?.strategy == DownloadStrategy.DASH_MANIFEST }
         return inputData.getBoolean(GenericDownloader.Constants.IS_MPD, false)
     }
 
@@ -1121,7 +1136,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
     }
 
     private fun finishWorkWithFailureTaskId(task: VideoTaskItem) {
-        AppLogger.d("Cannot finish work because taskId is null: $task")
+        AppLogger.d("Cannot finish work because taskId is null")
         try {
             completeWork(Result.failure())
         } catch (e: Throwable) {

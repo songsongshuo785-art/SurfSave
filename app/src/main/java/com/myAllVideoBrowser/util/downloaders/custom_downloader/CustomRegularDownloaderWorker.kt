@@ -11,6 +11,7 @@ import com.myAllVideoBrowser.util.DownloadedMediaValidator
 import com.myAllVideoBrowser.util.ErrorLogRecorder
 import com.myAllVideoBrowser.util.FfmpegProcessor
 import com.myAllVideoBrowser.util.FileUtil
+import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
 import com.myAllVideoBrowser.util.downloaders.DownloadRetryPolicy
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
@@ -24,6 +25,8 @@ import java.util.Date
 // TODO: REFACTORING
 class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerParameters) :
     GenericDownloadWorkerWrapper(appContext, workerParams) {
+    internal override val engine = DownloadEngineKind.REGULAR
+
     private var fileMovedSuccess = false
     private var outputFileName: String? = null
     private var progressCached: Progress = Progress(0, 0)
@@ -335,7 +338,6 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
     }
 
     private fun startDownload(taskItem: VideoTaskItem, headers: Map<String, String>) {
-        AppLogger.d("Start download regular: $taskItem headers: $headers")
         val taskId = inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)!!
         downloadTaskLogger.info(taskId, "Regular download started: ${taskItem.fileName}")
         val url = taskItem.url
@@ -343,7 +345,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
 
         val tmpDir = fileUtil.tmpDir.resolve(taskId).apply { mkdirs() }
         outputFileName = tmpDir.resolve(taskItem.fileName).toString()
-        val fixedHeaders = decodeCookieHeader(headers)
+        val fixedHeaders = if (restoredPayload != null) headers else decodeCookieHeader(headers)
         updateProgressInfoAndStartDownload(taskItem, taskId, url, fixedHeaders)
     }
 
@@ -361,7 +363,8 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
             headers,
             okHttpClient,
             createDownloadListener(taskItem, taskId),
-            isForceStreamDownload
+            isForceStreamDownload,
+            credentialOriginUrl = url
         )
         activeDownloader = downloader
         try {
@@ -417,7 +420,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                         it.lineInfo = "PAUSED"
                         it.mId = taskId
                     }
-                    AppLogger.d("HANDLING TASK PAUSE IN FAILURE $taskItem")
+                    AppLogger.d("Handling task pause for $taskId")
                     finishWork(item)
                 } else {
                     val item = taskItem.also {
@@ -667,7 +670,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
     }
 
     private fun finishWorkWithFailureTaskId(task: VideoTaskItem) {
-        AppLogger.d("Cannot finish work because taskId is null: $task")
+        AppLogger.d("Cannot finish work because taskId is null")
         try {
             completeWork(Result.failure())
         } catch (e: Throwable) {

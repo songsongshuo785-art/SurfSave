@@ -5,14 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Bundle
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -26,11 +26,11 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
@@ -45,33 +45,33 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
 import com.myAllVideoBrowser.R
-import com.myAllVideoBrowser.databinding.FragmentPlayerBinding
 import com.myAllVideoBrowser.data.repository.PlaybackPositionStore
 import com.myAllVideoBrowser.data.repository.VideoRepository
+import com.myAllVideoBrowser.databinding.FragmentPlayerBinding
 import com.myAllVideoBrowser.ui.main.base.BaseFragment
-import com.myAllVideoBrowser.util.AppUtil
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.AppUtil
 import com.myAllVideoBrowser.util.DisplayNameFormatter
 import com.myAllVideoBrowser.util.MediaRequestHeaderInterceptor
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.PlaybackRequestContextPolicy
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
+import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import okhttp3.Request
-import kotlin.math.abs
-import kotlin.math.roundToInt
-import javax.inject.Inject
 
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
@@ -86,6 +86,7 @@ class VideoPlayerFragment : BaseFragment() {
         const val VIDEO_FORMAT_ID = "video_format_id"
         const val VIDEO_FORMAT_HEIGHT = "video_format_height"
         const val VIDEO_PAGE_URL = "video_page_url"
+        const val VIDEO_EXTRACTOR_INPUT_URL = "video_extractor_input_url"
         const val VIDEO_MANIFEST_ENTRY_URL = "video_manifest_entry_url"
         const val VIDEO_MANIFEST_ENTRY_HEADERS = "video_manifest_entry_headers"
         const val VIDEO_MEDIA_IDENTITY = "video_media_identity"
@@ -156,6 +157,7 @@ class VideoPlayerFragment : BaseFragment() {
     private var playbackFormatId = ""
     private var playbackFormatHeight = 0
     private var playbackPageUrl = ""
+    private var playbackExtractorInputUrl: String? = null
     private var playbackManifestEntryUrl = ""
     private var playbackManifestEntryHeaders: Map<String, String> = emptyMap()
     private var playbackMediaIdentity = ""
@@ -538,6 +540,7 @@ class VideoPlayerFragment : BaseFragment() {
         playbackFormatId = arguments?.getString(VIDEO_FORMAT_ID).orEmpty()
         playbackFormatHeight = arguments?.getInt(VIDEO_FORMAT_HEIGHT) ?: 0
         playbackPageUrl = arguments?.getString(VIDEO_PAGE_URL).orEmpty()
+        playbackExtractorInputUrl = arguments?.getString(VIDEO_EXTRACTOR_INPUT_URL)
         playbackManifestEntryUrl = arguments?.getString(VIDEO_MANIFEST_ENTRY_URL).orEmpty()
         playbackManifestEntryHeaders = parseHeadersArgument(
             arguments?.getString(VIDEO_MANIFEST_ENTRY_HEADERS)
@@ -870,7 +873,8 @@ class VideoPlayerFragment : BaseFragment() {
             plan = refreshPlan,
             sourcePageUrl = playbackPageUrl,
             manifestEntryUrl = playbackManifestEntryUrl,
-            mediaUrl = currentMediaUrl
+            mediaUrl = currentMediaUrl,
+            extractorInputUrl = playbackExtractorInputUrl
         )
         if (refreshTargetUrl == null) {
             refreshAttempted = true

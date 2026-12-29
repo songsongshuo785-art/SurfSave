@@ -1,17 +1,12 @@
 package com.myAllVideoBrowser.util.downloaders.custom_downloader
 
 import android.content.Context
-import android.util.Base64
 import androidx.work.*
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
-import com.myAllVideoBrowser.util.AppLogger
-import com.myAllVideoBrowser.util.ContextUtils
-import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
+import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
+import com.myAllVideoBrowser.util.downloaders.DownloadWorkReference
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
-import com.myAllVideoBrowser.util.downloaders.SelectedFormatSelector
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 object CustomRegularDownloader : GenericDownloader() {
@@ -48,8 +43,7 @@ object CustomRegularDownloader : GenericDownloader() {
     override fun pauseDownload(context: Context, progressInfo: ProgressInfo) {
         val downloadWork = getWorkRequest(progressInfo.videoInfo.id)
 
-        val downloaderData = getDownloadDataFromVideoInfo(progressInfo.videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.PAUSE)
+        val downloaderData = DownloadWorkReference.control(progressInfo, DownloaderActions.PAUSE)
         downloadWork.setInputData(downloaderData.build())
 
         runWorkerTask(
@@ -62,8 +56,7 @@ object CustomRegularDownloader : GenericDownloader() {
     override fun cancelDownload(context: Context, progressInfo: ProgressInfo, removeFile: Boolean) {
         val downloadWork = getWorkRequest(progressInfo.videoInfo.id)
         DownloaderActions
-        val downloaderData = getDownloadDataFromVideoInfo(progressInfo.videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.CANCEL)
+        val downloaderData = DownloadWorkReference.control(progressInfo, DownloaderActions.CANCEL)
         downloaderData.putString(Constants.IS_FILE_REMOVE_KEY, removeFile.toString())
         downloadWork.setInputData(downloaderData.build())
 
@@ -76,9 +69,7 @@ object CustomRegularDownloader : GenericDownloader() {
 
     fun stopAndSaveDownload(context: Context, progressInfo: ProgressInfo) {
         val downloadWork = getWorkRequest(progressInfo.videoInfo.id)
-        val downloaderData =
-            getDownloadDataFromVideoInfo(progressInfo.videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.STOP_SAVE_ACTION)
+        val downloaderData = DownloadWorkReference.control(progressInfo, DownloaderActions.STOP_SAVE_ACTION)
         downloadWork.setInputData(downloaderData.build())
 
         runWorkerTask(
@@ -90,54 +81,8 @@ object CustomRegularDownloader : GenericDownloader() {
     }
 
     override fun getDownloadDataFromVideoInfo(videoInfo: VideoInfo): Data.Builder {
-        val selected = SelectedFormatSelector.select(videoInfo, "regular")
-        val videoUrl = selected.url?.takeIf { it.isNotBlank() } ?: videoInfo.firstUrlToString
-        val baseHeaders = selected.httpHeaders ?: videoInfo.downloadUrls.firstOrNull()?.headers
-        val headers = MediaRequestHeaderPolicy.ensureOriginHeader(
-            baseHeaders.orEmpty(),
-            selected.sourcePageUrl ?: videoInfo.originalUrl,
-            videoUrl
-        )
-        val headersMap = mutableMapOf<String, String>()
-
-        for ((name, value) in headers) {
-            headersMap[name] = value
-        }
-        AppLogger.d(
-            "DOWNLOAD_SOURCE: regular mediaHost=${videoUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
-                "headers=${headers.keys.sorted().joinToString(",").ifBlank { "none" }}"
-        )
-
-        var fileName = videoInfo.name
-
-        val cookie = headersMap["Cookie"]
-        if (cookie != null) {
-            headersMap["Cookie"] =
-                Base64.encodeToString(cookie.toString().toByteArray(), Base64.DEFAULT)
-        }
-
-        val headersForClean = (headersMap as Map<*, *>?)?.let { JSONObject(it).toString() }
-        val headersVal = try {
-            Base64.encodeToString(headersForClean?.toByteArray(), Base64.DEFAULT)
-        } catch (_: Exception) {
-            "{}"
-        }
-
-        val data = Data.Builder()
-        data.putString(Constants.URL_KEY, videoUrl)
-        data.putString(Constants.TASK_ID_KEY, videoInfo.id)
-
-        val zipHeaders = compressString(headersVal)
-        AppLogger.d("superZip ${zipHeaders.toByteArray().size}  ---- ${headersVal.toByteArray().size}")
-
-        saveStringToSharedPreferences(
-            ContextUtils.getApplicationContext(), videoInfo.id, zipHeaders
-        )
-
-        data.putString(Constants.TITLE_KEY, videoInfo.title)
-        data.putString(Constants.FILENAME_KEY, fileName)
-
-        return data
+        DownloadWorkReference.resolve(videoInfo, DownloadEngineKind.REGULAR)
+        return DownloadWorkReference.create(videoInfo.id, "")
     }
 
     override fun getWorkRequest(id: String): OneTimeWorkRequest.Builder {

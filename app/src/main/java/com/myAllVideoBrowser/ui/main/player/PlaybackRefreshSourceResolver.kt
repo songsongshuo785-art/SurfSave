@@ -18,12 +18,13 @@ object PlaybackRefreshSourceResolver {
         plan: PlaybackRefreshPlan,
         sourcePageUrl: String,
         manifestEntryUrl: String,
-        mediaUrl: String
+        mediaUrl: String,
+        extractorInputUrl: String? = null
     ): String? {
         val candidate = if (plan.useSuperXDetector) {
             manifestEntryUrl.trim().takeIf { it.isNotBlank() } ?: mediaUrl.trim()
         } else {
-            sourcePageUrl
+            extractorInputUrl?.takeIf(String::isNotBlank) ?: sourcePageUrl
         }
         return candidate.trim().takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
     }

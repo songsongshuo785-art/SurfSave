@@ -12,6 +12,7 @@
 6. `quality-guidelines.md`
 7. `data-migration.md`（涉及 applicationId、目录改名、导入导出或用户数据迁移时必读）
 8. [原生构建与依赖方向](native-build-and-boundaries.md)（构建、发布契约、原生制品或跨层重构时必读）
+9. [选中格式与恢复](media-selection.md)（播放、入队与恢复）
 
 ## 写入原则
 

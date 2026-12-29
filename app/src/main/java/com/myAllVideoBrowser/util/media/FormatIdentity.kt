@@ -89,6 +89,21 @@ internal object FormatIdentity {
             ?: format.id
     }
 
+    /**
+     * 选择键解析，三级兼容：新身份 → 旧 selectionKey 算法 → 旧 formatId/format 匹配。
+     * 第一条命中即返回，保证升级前/合并前写下的旧 key 仍能找回用户实际选中的那条 format。
+     */
+    fun find(info: VideoInfo, key: String?): VideoFormatEntity? {
+        if (key.isNullOrBlank()) {
+            return null
+        }
+
+        return info.formats.formats.firstOrNull { of(info, it) == key }
+            ?: info.formats.formats.firstOrNull { legacySelectionKey(it) == key }
+            ?: info.formats.formats.firstOrNull { it.formatId == key || it.format == key }
+            ?: info.formats.formats.firstOrNull { it.format?.contains(key) == true }
+    }
+
     private fun positive(value: Int): String = if (value > 0) value.toString() else ""
 
     private fun positive(value: Long?): String =

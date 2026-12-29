@@ -5,23 +5,49 @@ import android.os.Build
 import android.util.Base64
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.myAllVideoBrowser.util.FileUtil
-import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.myAllVideoBrowser.data.repository.ProgressRepository
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.FileUtil
+import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
+import com.myAllVideoBrowser.util.downloaders.DownloadWorkPayload
+import com.myAllVideoBrowser.util.downloaders.DownloadWorkReference
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
+import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.proxy_utils.ProxyService
 import java.io.File
-import java.io.IOException
 import java.io.Serializable
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerParameters) :
     CoroutineWorker(appContext, workerParams) {
+    @Inject
+    lateinit var progressRepository: ProgressRepository
+    internal abstract val engine: DownloadEngineKind
+    internal var restoredPayload: DownloadWorkPayload? = null
+        private set
+
+    /** A versioned input never falls back to legacy preferences, even for a stale execution. */
+    internal fun restoreExecution(action: String): Boolean {
+        val id = requireNotNull(inputData.getString(GenericDownloader.Constants.TASK_ID_KEY))
+        val current = progressRepository.getProgressInfoById(id)
+        if (!DownloadWorkReference.usesRoom(inputData)) {
+            // A pre-upgrade worker cannot resume a task that has since been reclaimed.
+            return current?.executionToken.orEmpty() ==
+                inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty() &&
+                (current != null || action == GenericDownloader.DownloaderActions.CANCEL)
+        }
+        restoredPayload = DownloadWorkReference.restore(inputData, current, engine)
+        return restoredPayload != null
+    }
+
     @Volatile
     private lateinit var continuation: CancellableContinuation<Result>
     private val fileDir: String = File(
@@ -60,11 +86,11 @@ abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerPa
     }
 
     open fun getTaskFromInput(): VideoTaskItem {
-        val url = inputData.getString(GenericDownloader.Constants.URL_KEY)
-        val fileName =
-            inputData.getString(GenericDownloader.Constants.FILENAME_KEY) ?: url.hashCode()
-                .toString()
-        val title = inputData.getString(GenericDownloader.Constants.TITLE_KEY)
+        val url = restoredPayload?.url ?: inputData.getString(GenericDownloader.Constants.URL_KEY)
+        val fileName = restoredPayload?.fileName
+            ?: inputData.getString(GenericDownloader.Constants.FILENAME_KEY)
+            ?: url.hashCode().toString()
+        val title = restoredPayload?.title ?: inputData.getString(GenericDownloader.Constants.TITLE_KEY)
         val taskId = inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)
 
         return VideoTaskItem(url).apply {
@@ -76,8 +102,8 @@ abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerPa
         }
     }
 
-    override suspend fun doWork(): Result {
-        return suspendCancellableCoroutine { continuation ->
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine<Result> { continuation ->
             setWorkContinuation(continuation)
             continuation.invokeOnCancellation {
                 logStopReason()
@@ -90,27 +116,25 @@ abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerPa
                     AppLogger.d("ProxyService is running.")
                 }
 
+                val action = requireNotNull(inputData.getString(GenericDownloader.Constants.ACTION_KEY))
+                if (!restoreExecution(action)) {
+                    completeWork(Result.success())
+                    return@suspendCancellableCoroutine
+                }
                 val task = getTaskFromInput()
-                val action = inputData.getString(GenericDownloader.Constants.ACTION_KEY)
                 val isFileRemove =
                     inputData.getString(GenericDownloader.Constants.IS_FILE_REMOVE_KEY)
                         .toString() == "true"
-                val headers = loadHeaders(task.mId)
+                val headers = restoredPayload?.headers ?: loadHeaders(task.mId)
 
-                if (action.isNullOrBlank() || task.url == null) {
+                if (action.isBlank() || task.url == null) {
                     completeWork(Result.failure())
                     return@suspendCancellableCoroutine
                 }
 
                 handleAction(action, task, headers, isFileRemove)
-            } catch (e: IllegalArgumentException) {
-                AppLogger.e("Invalid input: $e")
-                completeWork(Result.failure())
-            } catch (e: IOException) {
-                AppLogger.e("Download error:- $e")
-                completeWork(Result.failure())
             } catch (e: Exception) {
-                AppLogger.e("Unexpected error: $e")
+                AppLogger.e("Download initialization failed error=${e.javaClass.simpleName}")
                 completeWork(Result.failure())
             }
         }.also {
@@ -129,13 +153,13 @@ abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerPa
                         Base64.decode(
                             GenericDownloader.getInstance().decompressString(it),
                             Base64.DEFAULT
-                        )
+                        ), Charsets.UTF_8
                     )
 
                 val headersType = object : TypeToken<Map<String, String>>() {}.type
                 Gson().fromJson<Map<String, String>>(decodedHeaders, headersType).orEmpty()
             } catch (e: Exception) {
-                emptyMap()
+                throw IllegalArgumentException("Invalid legacy download headers", e)
             }
         } ?: emptyMap()
     }

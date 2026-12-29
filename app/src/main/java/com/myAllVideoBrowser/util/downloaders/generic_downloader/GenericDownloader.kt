@@ -5,10 +5,12 @@ import android.content.SharedPreferences
 import android.util.Base64
 import androidx.core.content.edit
 import androidx.work.*
+import com.myAllVideoBrowser.DLApplication
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.ContextUtils
+import com.myAllVideoBrowser.util.downloaders.DownloadWorkReference
 import java.io.ByteArrayOutputStream
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -88,26 +90,26 @@ abstract class GenericDownloader {
 
     abstract fun getWorkRequest(id: String): OneTimeWorkRequest.Builder
 
+    internal fun enqueueClaimed(context: Context, task: ProgressInfo, action: String) {
+        require(task.executionToken.isNotBlank() && task.id == task.videoInfo.id)
+        val data = getDownloadDataFromVideoInfo(task.videoInfo)
+            .putString(Constants.EXECUTION_TOKEN_KEY, task.executionToken)
+            .putString(Constants.ACTION_KEY, action)
+            .build()
+        val work = getWorkRequest(task.id).setInputData(data).build()
+        runWorkerTask(context, task.videoInfo, work)
+    }
+
     open fun startDownload(context: Context, videoInfo: VideoInfo) {
-        val downloadWork = getWorkRequest(videoInfo.id)
-
-        val downloaderData = getDownloadDataFromVideoInfo(videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.DOWNLOAD)
-        downloadWork.setInputData(downloaderData.build())
-
-        runWorkerTask(
-            context,
-            videoInfo,
-            downloadWork.build()
-        )
-
+        // Compatibility for callers holding only the video. Never start an unclaimed execution.
+        val factory = (context.applicationContext as DLApplication).workerFactory
+        val task = requireNotNull(factory.claimedTask(videoInfo.id)) { "No active download execution" }
+        enqueueClaimed(context, task, DownloaderActions.DOWNLOAD)
     }
 
     open fun cancelDownload(context: Context, progressInfo: ProgressInfo, removeFile: Boolean) {
         val downloadWork = getWorkRequest(progressInfo.videoInfo.id)
-        DownloaderActions
-        val downloaderData = getDownloadDataFromVideoInfo(progressInfo.videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.CANCEL)
+        val downloaderData = DownloadWorkReference.control(progressInfo, DownloaderActions.CANCEL)
         downloaderData.putString(Constants.IS_FILE_REMOVE_KEY, removeFile.toString())
         downloadWork.setInputData(downloaderData.build())
 
@@ -121,8 +123,7 @@ abstract class GenericDownloader {
     open fun pauseDownload(context: Context, progressInfo: ProgressInfo) {
         val downloadWork = getWorkRequest(progressInfo.videoInfo.id)
 
-        val downloaderData = getDownloadDataFromVideoInfo(progressInfo.videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.PAUSE)
+        val downloaderData = DownloadWorkReference.control(progressInfo, DownloaderActions.PAUSE)
         downloadWork.setInputData(downloaderData.build())
 
         runWorkerTask(
@@ -133,17 +134,7 @@ abstract class GenericDownloader {
     }
 
     open fun resumeDownload(context: Context, progressInfo: ProgressInfo) {
-        val downloadWork = getWorkRequest(progressInfo.videoInfo.id)
-
-        val downloaderData = getDownloadDataFromVideoInfo(progressInfo.videoInfo)
-        downloaderData.putString(Constants.ACTION_KEY, DownloaderActions.RESUME)
-        downloadWork.setInputData(downloaderData.build())
-
-        runWorkerTask(
-            context,
-            progressInfo.videoInfo,
-            downloadWork.build()
-        )
+        enqueueClaimed(context, progressInfo, DownloaderActions.RESUME)
     }
 
     fun saveStringToSharedPreferences(
@@ -186,32 +177,37 @@ abstract class GenericDownloader {
 
     fun compressString(text: String): String {
         val deflater = Deflater()
-        deflater.setInput(text.toByteArray())
-        deflater.finish()
-        val buffer = ByteArray(text.length)
-        val byteArrayOutputStream = ByteArrayOutputStream(text.length)
-        while (!deflater.finished()) {
-            val count = deflater.deflate(buffer)
-            byteArrayOutputStream.write(buffer, 0, count)
+        try {
+            deflater.setInput(text.toByteArray(Charsets.UTF_8))
+            deflater.finish()
+            val buffer = ByteArray(4096)
+            val output = ByteArrayOutputStream()
+            while (!deflater.finished()) {
+                val count = deflater.deflate(buffer)
+                output.write(buffer, 0, count)
+            }
+            return Base64.encodeToString(output.toByteArray(), Base64.DEFAULT)
+        } finally {
+            deflater.end()
         }
-        byteArrayOutputStream.close()
-
-        return Base64.encodeToString(byteArrayOutputStream.toByteArray(), Base64.DEFAULT)
     }
 
     fun decompressString(compressedText: String): String {
-        val compressedData = Base64.decode(compressedText, Base64.DEFAULT)
         val inflater = Inflater()
-        inflater.setInput(compressedData)
-        val buffer = ByteArray(1024)
-        val byteArrayOutputStream = ByteArrayOutputStream(compressedData.size)
-        while (!inflater.finished()) {
-            val count = inflater.inflate(buffer)
-            byteArrayOutputStream.write(buffer, 0, count)
+        try {
+            inflater.setInput(Base64.decode(compressedText, Base64.DEFAULT))
+            val buffer = ByteArray(4096)
+            val output = ByteArrayOutputStream()
+            while (!inflater.finished()) {
+                val count = inflater.inflate(buffer)
+                require(count > 0 || inflater.finished()) { "Incomplete legacy download input" }
+                require(output.size() + count <= 4 * 1024 * 1024) { "Legacy download input too large" }
+                output.write(buffer, 0, count)
+            }
+            return output.toString(Charsets.UTF_8.name())
+        } finally {
+            inflater.end()
         }
-        byteArrayOutputStream.close()
-
-        return String(byteArrayOutputStream.toByteArray())
     }
 
     open fun runWorkerTask(context: Context, info: VideoInfo, taskData: OneTimeWorkRequest) {

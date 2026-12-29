@@ -29,20 +29,7 @@ object VideoFormatUi {
         return format?.let { selectionKey(info, it) } ?: "unknown"
     }
 
-    /**
-     * 选择键解析，三级兼容：新身份 → 旧 selectionKey 算法 → 旧 formatId/format 匹配。
-     * 第一条命中即返回，保证升级前/合并前写下的旧 key 仍能找回用户实际选中的那条 format。
-     */
-    fun findFormat(info: VideoInfo, key: String?): VideoFormatEntity? {
-        if (key.isNullOrBlank()) {
-            return null
-        }
-
-        return info.formats.formats.firstOrNull { selectionKey(info, it) == key }
-            ?: info.formats.formats.firstOrNull { FormatIdentity.legacySelectionKey(it) == key }
-            ?: info.formats.formats.firstOrNull { it.formatId == key || it.format == key }
-            ?: info.formats.formats.firstOrNull { it.format?.contains(key) == true }
-    }
+    fun findFormat(info: VideoInfo, key: String?): VideoFormatEntity? = FormatIdentity.find(info, key)
 
     fun title(context: Context, format: VideoFormatEntity, position: Int): String {
         val quality = qualityLabel(format)
