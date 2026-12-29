@@ -400,4 +400,57 @@ class VideoRepositoryContextCacheTest {
     private companion object {
         const val MEDIA_URL = "https://cdn.example/media.mp4"
     }
+
+    @Test
+    fun ordinaryExceptionReleasesPendingVersionAndPropagates() {
+        remote.superXResponder = { throw IllegalStateException("ordinary failure") }
+        try {
+            repository.getVideoInfoBySuperXDetector(request(), true, false, false)
+            fail("Expected ordinary failure")
+        } catch (expected: IllegalStateException) {
+            assertEquals("ordinary failure", expected.message)
+        }
+        assertEquals(0, repository.pendingSuperXCacheWrites())
+    }
+
+    @Test
+    fun ordinaryExceptionCannotClearNewerRefreshInFlight() {
+        val req = request()
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+        remote.superXResponder = { call ->
+            if (call == 1) {
+                started.countDown()
+                assertTrue(finish.await(5, TimeUnit.SECONDS))
+                throw IllegalStateException("older")
+            }
+            finish.countDown()
+            remote.videoInfo("refresh")
+        }
+        try {
+            val old = executor.submit<VideoInfo?> {
+                repository.getVideoInfoBySuperXDetector(req, true, false, false)
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            remote.superXResponder = {
+                finish.countDown()
+                try {
+                    old.get(5, TimeUnit.SECONDS)
+                    fail("Expected old request to throw")
+                } catch (expected: java.util.concurrent.ExecutionException) {
+                    assertEquals("older", expected.cause?.message)
+                }
+                assertEquals(1, repository.pendingSuperXCacheWrites())
+                remote.videoInfo("refresh")
+            }
+            repository.refreshVideoInfoBySuperXDetector(req, true, false, false)
+            assertEquals(0, repository.pendingSuperXCacheWrites())
+            assertEquals("refresh", repository.getVideoInfoBySuperXDetector(req, true, false, false)?.id)
+            assertEquals(2, remote.superXCalls)
+        } finally {
+            finish.countDown()
+            executor.shutdownNow()
+        }
+    }
 }

@@ -11,6 +11,7 @@ import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonStateCanDownload
 import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonStateCanNotDownload
 import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonStateLoading
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.myAllVideoBrowser.util.scheduler.BaseSchedulers
 import io.reactivex.rxjava3.disposables.Disposable
@@ -196,7 +197,7 @@ class GlobalVideoDetectionModel @Inject constructor(
                         )
                     }
                 } catch (e: Throwable) {
-                    AppLogger.e("GlobalDetection: verify failed mediaHost=${resourceRequest.url.host}", e)
+                    AppLogger.e("GlobalDetection: verify failed mediaHost=${resourceRequest.url.host} error=${DiagnosticLogRedaction.errorType(e)}")
                     setDetectionError(e, shouldPublish = { isContextCurrent(context) })
                     null
                 }

@@ -27,4 +27,12 @@ class DiagnosticLogRedactionTest {
         )
         assertEquals("none", DiagnosticLogRedaction.headerNames(emptyList()))
     }
+
+    @Test
+    fun errorTypeOmitsMessageAndNestedCause() {
+        val cause = IllegalArgumentException("Cookie: private")
+        val error = java.io.IOException("https://media.example/file?token=secret", cause)
+        assertEquals("IOException", DiagnosticLogRedaction.errorType(error))
+        assertEquals("unknown", DiagnosticLogRedaction.errorType(null))
+    }
 }

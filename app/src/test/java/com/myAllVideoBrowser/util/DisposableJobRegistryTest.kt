@@ -174,4 +174,35 @@ class DisposableJobRegistryTest {
         assertTrue(newDisposed)
         assertFalse(registry.isRunning("2|task"))
     }
+
+    @Test
+    fun cancelAllAllowsAnotherThreadToRegisterDuringDisposal() {
+        checkReentrantDisposal(cancelInFactory = false)
+    }
+
+    @Test
+    fun cancelledFactoryDisposesOutsideLock() {
+        checkReentrantDisposal(cancelInFactory = true)
+    }
+
+    private fun checkReentrantDisposal(cancelInFactory: Boolean) {
+        val registry = DisposableJobRegistry()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            registry.tryRegister("old") {
+                if (cancelInFactory) registry.cancel("old")
+                Disposable.fromRunnable {
+                    val registered = executor.submit<Boolean> {
+                        registry.tryRegister("next") { Disposable.empty() }
+                    }
+                    assertTrue(registered.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                }
+            }
+            if (!cancelInFactory) registry.cancelAll()
+            assertFalse(registry.isRunning("old"))
+            assertTrue(registry.isRunning("next"))
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 }

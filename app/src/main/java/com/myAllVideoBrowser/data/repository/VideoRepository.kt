@@ -150,26 +150,23 @@ class VideoRepositoryImpl internal constructor(
         invalidateOnFailure: Boolean
     ): VideoInfo? {
         val writeVersion = cacheKey?.let(::beginSuperXCacheWrite)
-        val videoInfo = try {
-            remoteDataSource.getVideoInfoBySuperXDetector(url, isM3u8, isMpd, isAudioCheck)
-        } catch (e: Throwable) {
-            if (invalidateOnFailure) {
-                commitSuperXCacheIfCurrent(cacheKey, writeVersion, null)
-            }
-            throw e
-        }
-        if (videoInfo != null) {
+        var snapshot: VideoInfo? = null
+        try {
+            val videoInfo = remoteDataSource.getVideoInfoBySuperXDetector(
+                url, isM3u8, isMpd, isAudioCheck
+            ) ?: return null
             videoInfo.originalUrl = url.url.toString()
-            commitSuperXCacheIfCurrent(cacheKey, writeVersion, videoInfo.deepCopy())
+            if (cacheKey != null) snapshot = videoInfo.deepCopy()
             return videoInfo
+        } finally {
+            // Null, exceptions and cancellation all release only our own version.
+            commitSuperXCacheIfCurrent(cacheKey, writeVersion, snapshot, invalidateOnFailure)
         }
-        // Both a null result and an exception must invalidate a stale refresh entry. A normal
-        // cache-miss returning null only clears its own version marker if still current.
-        if (invalidateOnFailure || writeVersion != null) {
-            commitSuperXCacheIfCurrent(cacheKey, writeVersion, null)
-        }
-        return null
     }
+
+    @VisibleForTesting
+    internal fun pendingSuperXCacheWrites(): Int =
+        synchronized(superXCacheWriteLock) { superXCacheWriteVersions.size }
 
     private fun beginSuperXCacheWrite(cacheKey: String): Long =
         synchronized(superXCacheWriteLock) {
@@ -182,7 +179,8 @@ class VideoRepositoryImpl internal constructor(
     private fun commitSuperXCacheIfCurrent(
         cacheKey: String?,
         writeVersion: Long?,
-        videoInfo: VideoInfo?
+        videoInfo: VideoInfo?,
+        invalidateOnFailure: Boolean
     ) {
         if (cacheKey == null || writeVersion == null) return
         synchronized(superXCacheWriteLock) {
@@ -191,7 +189,7 @@ class VideoRepositoryImpl internal constructor(
             }
             if (videoInfo != null) {
                 cachedVideosFfmpeg.put(cacheKey, videoInfo)
-            } else {
+            } else if (invalidateOnFailure) {
                 cachedVideosFfmpeg.remove(cacheKey)
             }
             superXCacheWriteVersions.remove(cacheKey)

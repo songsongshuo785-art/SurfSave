@@ -267,7 +267,7 @@ class MpdDownloader(
             }
 
         if (!ReturnCode.isSuccess(mergeSession.returnCode)) {
-            throw IOException("FFmpeg failed to merge MPD segments. Log: ${mergeSession.allLogsAsString}")
+            throw IOException("FFmpeg failed to merge MPD segments. Return code: ${mergeSession.returnCode}")
         }
         if (!finalOutputFile.isFile || finalOutputFile.length() <= 0L) {
             throw IOException("FFmpeg reported success but produced no MPD output.")
@@ -383,7 +383,7 @@ class MpdDownloader(
             audioCodec = audioRep?.codecs
         )
         if (!ReturnCode.isSuccess(mergeSession.returnCode)) {
-            throw IOException("FFmpeg failed to merge BaseURL streams. Log: ${mergeSession.allLogsAsString}")
+            throw IOException("FFmpeg failed to merge BaseURL streams. Return code: ${mergeSession.returnCode}")
         }
         if (!finalFile.isFile || finalFile.length() <= 0L) {
             throw IOException("FFmpeg reported success but produced no MPD BaseURL output.")
@@ -562,7 +562,7 @@ class MpdDownloader(
         addCommonMergeArguments(arguments, hasVideo, hasAudio, finalOutputPath, audioCodec)
 
         val commandString = arguments.joinToString(" ")
-        AppLogger.d("FFmpeg: Executing MPD BaseURL merge with command: $commandString")
+        AppLogger.d("FFmpeg: Executing MPD BaseURL merge")
 
         val latch = CountDownLatch(1)
         lateinit var finalSession: FFmpegSession
@@ -572,11 +572,11 @@ class MpdDownloader(
         val session = FFmpegKit.executeAsync(commandString, { completedSession ->
             finalSession = completedSession
             if (!ReturnCode.isSuccess(completedSession.returnCode)) {
-                AppLogger.e("FFmpeg merge failed. Log: ${completedSession.allLogsAsString}")
+                AppLogger.e("FFmpeg merge failed returnCode=${completedSession.returnCode}")
             }
             latch.countDown()
         }, { log ->
-            AppLogger.d("FFmpeg: ${log.message}")
+            AppLogger.d("FFmpeg: level=${log.level}")
         }, { statistics ->
             if (shouldAbort()) {
                 abortSignaled.set(true)

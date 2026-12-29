@@ -726,4 +726,26 @@ class DetectionRequestContextPolicyTest {
         manifestRequestHeaders = manifestHeaders,
         sourcePageUrl = sourcePageUrl
     )
+
+    @Test
+    fun implicitEntryCannotLoseAuthenticationWhenExplicitHeadersAppear() {
+        val common = mapOf("User-Agent" to "browser", "Cookie" to "session=1")
+        val existing = videoFormat(pageUrl, common)
+        val incoming = videoFormat(
+            pageUrl, common + ("Referer" to pageUrl), mapOf("User-Agent" to "browser")
+        )
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, incoming))
+        val emptyEntry = incoming.copy(manifestRequestHeaders = emptyMap())
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, emptyEntry))
+    }
+
+    @Test
+    fun explicitEntryCanImproveImplicitHeadersWithoutLosingExistingFields() {
+        val common = mapOf("User-Agent" to "browser", "Authorization" to "Bearer example")
+        val existing = videoFormat(pageUrl, common)
+        val better = videoFormat(pageUrl, common, common + ("Referer" to pageUrl))
+        assertSame(better, DetectionRequestContextPolicy.chooseFormatContext(existing, better))
+        val same = videoFormat(pageUrl, common, common)
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, same))
+    }
 }

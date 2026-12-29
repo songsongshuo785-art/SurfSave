@@ -28,6 +28,7 @@ import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonStateLoading
 import com.myAllVideoBrowser.ui.main.home.browser.webTab.WebTabViewModel
 import com.myAllVideoBrowser.ui.main.settings.SettingsViewModel
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.ContextUtils
 import com.myAllVideoBrowser.util.CookieUtils
 import com.myAllVideoBrowser.util.SingleLiveEvent
@@ -1398,7 +1399,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
         }.doFinally {
             updateRegularLoading(request.url.toString(), false)
         }.doOnError { e ->
-            AppLogger.e("Detection: regularCheck failed mediaHost=${clearedUrl.toHttpUrlOrNull()?.host ?: "unknown"}", e)
+            AppLogger.e("Detection: regularCheck failed mediaHost=${clearedUrl.toHttpUrlOrNull()?.host ?: "unknown"} error=${DiagnosticLogRedaction.errorType(e)}")
             setDetectionError(e)
         }.onErrorComplete().subscribeOn(baseSchedulers.io).subscribe()
 
@@ -1804,7 +1805,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 return builder
             }
         } catch (e: Throwable) {
-            AppLogger.e("Detection: buildRequest failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}", e)
+            AppLogger.e("Detection: buildRequest failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"} error=${DiagnosticLogRedaction.errorType(e)}")
         }
 
         return null
@@ -1908,7 +1909,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 }
             }
         }.onFailure { e ->
-            AppLogger.e("Detection: propagateCheck failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}", e)
+            AppLogger.e("Detection: propagateCheck failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"} error=${DiagnosticLogRedaction.errorType(e)}")
             setDetectionError(e, shouldPublish = shouldPublish)
         }
     }
@@ -1984,7 +1985,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 }
             }
         }.onFailure { error ->
-            AppLogger.e("Detection: unauthorized retry failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}", error)
+            AppLogger.e("Detection: unauthorized retry failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"} error=${DiagnosticLogRedaction.errorType(error)}")
             setDetectionError(error, shouldPublish = shouldPublish)
         }
     }
@@ -2092,7 +2093,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
             )
             video.videoInfo?.takeIf { shouldPublish() }?.let(onVideoDetected)
         } catch (e: Throwable) {
-            AppLogger.e("Detection: setMediaInfo failed", e)
+            AppLogger.e("Detection: setMediaInfo failed error=${DiagnosticLogRedaction.errorType(e)}")
             setDetectionError(e, shouldPublish = shouldPublish)
         }
     }

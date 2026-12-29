@@ -1396,7 +1396,7 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
     }
     private var filterPanelScriptHandler: ScriptHandler? = null
     private val translationBridge = TranslationBridge()
-    private val recentMediaProbeEvents = mutableMapOf<String, Long>()
+    private val mediaProbeThrottle = MediaProbeThrottle(MEDIA_PROBE_THROTTLE_MS)
     private var previousFabState: DownloadButtonState? = null
     private val playbackTargetStore by lazy(LazyThreadSafetyMode.NONE) {
         PlaybackTargetStore(requireContext())
@@ -3375,14 +3375,9 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             return
         }
 
-        val throttleKey = buildMediaProbeThrottleKey(url, contentType)
-        val now = SystemClock.elapsedRealtime()
-        val previous = recentMediaProbeEvents[throttleKey]
-        if (previous != null && now - previous < MEDIA_PROBE_THROTTLE_MS) {
+        if (!mediaProbeThrottle.accept(eventGeneration, url, contentType, SystemClock.elapsedRealtime())) {
             return
         }
-        recentMediaProbeEvents[throttleKey] = now
-        trimRecentMediaProbeEvents(now)
 
         val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
         val userAgent = webTab.getWebView()?.settings?.userAgentString
@@ -3461,28 +3456,6 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             isAudioEnabled
         } else {
             isVideoEnabled
-        }
-    }
-
-    private fun buildMediaProbeThrottleKey(url: String, contentType: String): String {
-        val normalizedUrl = url.substringBefore("#")
-            .replace(Regex("""([?&])(utm_[^=&]+|fbclid|gclid|cache_bust|_)=([^&]*)"""), "$1")
-            .trimEnd('?', '&')
-            .lowercase(Locale.US)
-        return "$normalizedUrl|${contentType.lowercase(Locale.US)}"
-    }
-
-    private fun trimRecentMediaProbeEvents(now: Long) {
-        if (recentMediaProbeEvents.size <= 160) {
-            return
-        }
-
-        val iterator = recentMediaProbeEvents.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (now - entry.value > 60_000L) {
-                iterator.remove()
-            }
         }
     }
 

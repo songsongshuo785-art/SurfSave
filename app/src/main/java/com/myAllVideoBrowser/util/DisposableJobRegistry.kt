@@ -27,15 +27,16 @@ class DisposableJobRegistry {
             throw e
         }
 
-        synchronized(lock) {
+        val disposeNow = synchronized(lock) {
             if (holder.isCancelled() || jobs[key] !== holder) {
-                disposable.dispose()
                 jobs.remove(key, holder)
-                return true
+                true
+            } else {
+                holder.setDisposable(disposable)
+                false
             }
-            holder.setDisposable(disposable)
         }
-
+        if (disposeNow) disposable.dispose()
         return true
     }
 
@@ -53,11 +54,11 @@ class DisposableJobRegistry {
     }
 
     fun cancelAll() {
-        synchronized(lock) {
-            val snapshot = jobs.values.toList()
-            jobs.clear()
-            snapshot.forEach { it.cancel() }
+        val snapshot = synchronized(lock) {
+            jobs.values.toList().also { jobs.clear() }
         }
+        // dispose can synchronously run doFinally and register work on another thread.
+        snapshot.forEach { it.cancel() }
     }
 
     fun isRunning(key: String): Boolean {

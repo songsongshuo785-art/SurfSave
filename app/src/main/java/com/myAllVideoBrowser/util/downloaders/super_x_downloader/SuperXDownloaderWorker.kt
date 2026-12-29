@@ -119,7 +119,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
             }
         } catch (e: IOException) {
             finishWorkWithFailureTaskId(task)
-            AppLogger.e("SuperX: Failed to create state flag file. $e")
+            AppLogger.e("SuperX: Failed to create state flag file error=${DiagnosticLogRedaction.errorType(e)}")
         }
     }
 
@@ -243,7 +243,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
                     FileBasedDownloadController.InterruptionReason.NONE,
                     FileBasedDownloadController.InterruptionReason.STOP_AND_SAVE -> {
-                        AppLogger.e("HLS (Live): Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
+                        AppLogger.e("HLS (Live): Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "HLS Live download failed: ${e.message}"
@@ -394,7 +394,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
 
                     else -> {
-                        AppLogger.e("MPD: Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
+                        AppLogger.e("MPD: Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "MPD download failed: ${e.message}"
@@ -484,7 +484,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
                     FileBasedDownloadController.InterruptionReason.NONE,
                     FileBasedDownloadController.InterruptionReason.STOP_AND_SAVE -> {
-                        AppLogger.e("MPD (Live): Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
+                        AppLogger.e("MPD (Live): Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "MPD Live download failed: ${e.message}"
@@ -646,7 +646,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
                     // Handle other errors.
                     else -> {
-                        AppLogger.e("HLS: Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
+                        AppLogger.e("HLS: Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "HLS download failed: ${e.message}"
@@ -775,7 +775,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                 if (item.taskState == VideoTaskState.ERROR) Result.failure() else Result.success()
             completeWork(result)
         } catch (e: Throwable) {
-            AppLogger.e("SuperX: Finishing task $taskId failed", e)
+            AppLogger.e("SuperX: Finishing task $taskId failed error=${DiagnosticLogRedaction.errorType(e)}")
             downloadTaskLogger.error(taskId, "SuperX download finish failed", e)
             completeWork(Result.failure())
         }
@@ -904,7 +904,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                 runCatching {
                     progressRepository.updateFinalMediaUri(item.mId, finalUri.toString())
                 }.onFailure { error ->
-                    AppLogger.e("SuperX: Unable to persist final media URI", error)
+                    AppLogger.e("SuperX: Unable to persist final media URI error=${DiagnosticLogRedaction.errorType(error)}")
                 }
                 AppLogger.d("SuperX: File moved and validated successfully at $finalUri")
                 sourcePath.parentFile?.deleteRecursively()
@@ -942,7 +942,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         cause: Throwable? = null,
         detail: String? = null
     ) {
-        AppLogger.e("SuperX publication failed: $message", cause)
+        AppLogger.e("SuperX publication failed error=${DiagnosticLogRedaction.errorType(cause)}")
         ErrorLogRecorder.recordPublicationFailure(
             engine = "SuperX",
             taskId = item.mId,
@@ -1072,8 +1072,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     fixedHeaders["Cookie"] = String(Base64.decode(it, Base64.DEFAULT))
                 } catch (e: IllegalArgumentException) {
                     AppLogger.e(
-                        "SuperX: Failed to decode Base64 Cookie header, length=${it.length}",
-                        e
+                        "SuperX: Failed to decode Cookie header error=${DiagnosticLogRedaction.errorType(e)}"
                     )
                 }
             }
@@ -1126,7 +1125,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         try {
             completeWork(Result.failure())
         } catch (e: Throwable) {
-            AppLogger.e("SuperX: resume failure failed", e)
+            AppLogger.e("SuperX: resume failure failed error=${DiagnosticLogRedaction.errorType(e)}")
         }
     }
 }

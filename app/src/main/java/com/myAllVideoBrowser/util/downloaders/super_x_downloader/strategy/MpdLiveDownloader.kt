@@ -254,7 +254,7 @@ class MpdLiveDownloader(
             }
 
             if (!ReturnCode.isSuccess(mergeSession.returnCode)) {
-                throw IOException("FFmpeg failed to merge live stream segments. Log: ${mergeSession.allLogsAsString}")
+                throw IOException("FFmpeg failed to merge live stream segments. Return code: ${mergeSession.returnCode}")
             }
             if (!finalOutputFile.isFile || finalOutputFile.length() <= 0L) {
                 throw IOException("FFmpeg reported success but produced no MPD live output.")
@@ -385,7 +385,7 @@ class MpdLiveDownloader(
         )
 
         val commandString = arguments.joinToString(" ")
-        AppLogger.d("FFmpeg: Executing MPD Live merge with command: $commandString")
+        AppLogger.d("FFmpeg: Executing MPD Live merge")
 
         val latch = CountDownLatch(1)
         lateinit var finalSession: FFmpegSession
@@ -394,11 +394,11 @@ class MpdLiveDownloader(
         val session = FFmpegKit.executeAsync(commandString, { completedSession ->
             finalSession = completedSession
             if (!ReturnCode.isSuccess(completedSession.returnCode)) {
-                AppLogger.e("FFmpeg merge failed. Log: ${completedSession.allLogsAsString}")
+                AppLogger.e("FFmpeg merge failed returnCode=${completedSession.returnCode}")
             }
             latch.countDown()
         }, { log ->
-            AppLogger.d("FFmpeg: ${log.message}")
+            AppLogger.d("FFmpeg: level=${log.level}")
         }, { statistics ->
             if (shouldAbort()) {
                 abortSignaled.set(true)

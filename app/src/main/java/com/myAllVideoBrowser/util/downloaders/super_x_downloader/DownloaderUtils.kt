@@ -795,7 +795,7 @@ object DownloaderUtils {
         shouldAbort: () -> Boolean
     ): FFmpegSession {
         throwIfAbortRequested(shouldAbort)
-        AppLogger.d("DownloaderUtils: Executing HLS merge with arguments: $arguments")
+        AppLogger.d("DownloaderUtils: Executing HLS merge")
 
         val latch = CountDownLatch(1)
         lateinit var finalSession: FFmpegSession
@@ -805,11 +805,11 @@ object DownloaderUtils {
             { completedSession ->
                 finalSession = completedSession
                 if (!ReturnCode.isSuccess(completedSession.returnCode)) {
-                    AppLogger.e("FFmpeg merge failed with return code ${completedSession.returnCode}. Log: ${completedSession.allLogsAsString}")
+                    AppLogger.e("FFmpeg merge failed returnCode=${completedSession.returnCode}")
                 }
                 latch.countDown()
             },
-            { log -> AppLogger.d("FFmpeg: ${log.message}") },
+            { log -> AppLogger.d("FFmpeg: level=${log.level}") },
             { statistics ->
                 if (shouldAbort()) {
                     sessionId.get().takeIf { it >= 0L }?.let(FFmpegKit::cancel)

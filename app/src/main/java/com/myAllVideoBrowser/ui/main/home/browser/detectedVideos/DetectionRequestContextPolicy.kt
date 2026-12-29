@@ -142,8 +142,8 @@ internal object DetectionRequestContextPolicy {
             newContextSegmentVerified
         )
         val entryRelation = compareEntryGroup(
-            existingGroups.entryFields,
-            incomingGroups.entryFields,
+            existingGroups,
+            incomingGroups,
             newContextSegmentVerified
         )
         val adopted = when {
@@ -275,20 +275,20 @@ internal object DetectionRequestContextPolicy {
     }
 
     private fun compareEntryGroup(
-        existing: Map<String, String>?,
-        incoming: Map<String, String>?,
+        existing: FormatContextGroups,
+        incoming: FormatContextGroups,
         verified: Boolean
     ): ContextRelation {
-        if (existing == null && incoming == null) return ContextRelation.EQUAL
-        if (existing != null && incoming == null) {
-            // 显式清单入口请求头组消失视为降级，除非未来有已验证反馈。
-            return if (verified) ContextRelation.UPGRADE else ContextRelation.REJECT
+        if (existing.entryFields != null && incoming.entryFields == null && !verified) {
+            return ContextRelation.REJECT
         }
-        if (existing == null && incoming != null) {
-            if (incoming.isEmpty()) return ContextRelation.EQUAL
-            return compareContextFields(emptyMap(), incoming, verified)
-        }
-        return compareContextFields(existing.orEmpty(), incoming.orEmpty(), verified)
+        // SuperX uses media headers when the entry group is absent. Compare the
+        // effective groups so an explicit but weaker group cannot displace that fallback.
+        return compareContextFields(
+            existing.entryFields ?: existing.mediaFields,
+            incoming.entryFields ?: incoming.mediaFields,
+            verified
+        )
     }
 
     private fun backfillSourcePage(
