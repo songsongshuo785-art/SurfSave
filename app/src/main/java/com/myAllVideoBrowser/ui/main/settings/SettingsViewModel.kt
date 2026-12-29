@@ -86,44 +86,44 @@ class SettingsViewModel @Inject constructor(
     override fun start() {
         viewModelScope.launch(Dispatchers.IO) {
             // 2. INITIALIZE ITS VALUE FROM SHARED PREFERENCES
-            isUseLegacyM3u8Detection.set(sharedPrefHelper.getIsUseLegacyM3u8Detection())
-            isAlwaysRemuxRegularDownloads.set(sharedPrefHelper.getIsProcessDownloadFfmpeg())
-            isRemuxOnlyLiveRegularDownloads.set(sharedPrefHelper.getIsProcessOnlyLiveDownloadFfmpeg())
-            isForceStreamDownloading.set(sharedPrefHelper.getIsForceStreamDownload())
-            isForceStreamDetection.set(sharedPrefHelper.getIsForceStreamDetection())
-            isInterruptIntreceptedResources.set(sharedPrefHelper.getIsInterruptInterceptedResources())
-            isCheckIfEveryRequestOnM3u8.set(sharedPrefHelper.getIsCheckEveryOnM3u8())
-            isDesktopMode.set(sharedPrefHelper.getIsDesktop())
-            isShowVideoAlert.set(sharedPrefHelper.isShowVideoAlert())
-            isShowVideoActionButton.set(sharedPrefHelper.isShowActionButton())
-            isCheckEveryRequestOnVideo.set(sharedPrefHelper.isCheckEveryRequestOnVideo())
-            isFindVideoByUrl.set(sharedPrefHelper.isFindVideoByUrl())
-            isFilterShortVideos.set(sharedPrefHelper.isFilterShortVideos())
-            shortVideoFilterDurationSeconds.set(sharedPrefHelper.getShortVideoFilterDurationSeconds())
-            isAutoTranslatePages.set(sharedPrefHelper.isAutoTranslatePages())
-            isAdBlockingEnabled.set(sharedPrefHelper.isAdBlockingEnabled())
-            searchEngine.set(sharedPrefHelper.getSearchEngine())
-            filenameTemplate.set(sharedPrefHelper.getDownloadFilenameTemplate())
+            isUseLegacyM3u8Detection.set(sharedPrefHelper.detection.getIsUseLegacyM3u8Detection())
+            isAlwaysRemuxRegularDownloads.set(sharedPrefHelper.download.getIsProcessDownloadFfmpeg())
+            isRemuxOnlyLiveRegularDownloads.set(sharedPrefHelper.download.getIsProcessOnlyLiveDownloadFfmpeg())
+            isForceStreamDownloading.set(sharedPrefHelper.download.getIsForceStreamDownload())
+            isForceStreamDetection.set(sharedPrefHelper.detection.getIsForceStreamDetection())
+            isInterruptIntreceptedResources.set(sharedPrefHelper.download.getIsInterruptInterceptedResources())
+            isCheckIfEveryRequestOnM3u8.set(sharedPrefHelper.detection.getIsCheckEveryOnM3u8())
+            isDesktopMode.set(sharedPrefHelper.browser.getIsDesktop())
+            isShowVideoAlert.set(sharedPrefHelper.detection.isShowVideoAlert())
+            isShowVideoActionButton.set(sharedPrefHelper.detection.isShowActionButton())
+            isCheckEveryRequestOnVideo.set(sharedPrefHelper.detection.isCheckEveryRequestOnVideo())
+            isFindVideoByUrl.set(sharedPrefHelper.detection.isFindVideoByUrl())
+            isFilterShortVideos.set(sharedPrefHelper.detection.isFilterShortVideos())
+            shortVideoFilterDurationSeconds.set(sharedPrefHelper.detection.getShortVideoFilterDurationSeconds())
+            isAutoTranslatePages.set(sharedPrefHelper.browser.isAutoTranslatePages())
+            isAdBlockingEnabled.set(sharedPrefHelper.browser.isAdBlockingEnabled())
+            searchEngine.set(sharedPrefHelper.browser.getSearchEngine())
+            filenameTemplate.set(sharedPrefHelper.download.getDownloadFilenameTemplate())
             refreshCookieProfileSummary()
             refreshYtdlpState()
-            isAutoDarkMode.set(sharedPrefHelper.isAutoTheme())
-            val isDark = sharedPrefHelper.isDarkMode()
+            isAutoDarkMode.set(sharedPrefHelper.appearance.isAutoTheme())
+            val isDark = sharedPrefHelper.appearance.isDarkMode()
             setDarkMode(isDark)
             isDarkMode.set(isDark)
-            isAutoPipEnabled.set(sharedPrefHelper.getIsAutoPipEnabled())
-            regularThreadsCount.set(sharedPrefHelper.getRegularDownloaderThreadCount())
-            m3u8ThreadsCount.set(sharedPrefHelper.getM3u8DownloaderThreadCount())
-            maxConcurrentDownloads.set(sharedPrefHelper.getMaxConcurrentDownloads())
-            isCheckOnAudio.set(sharedPrefHelper.getIsCheckOnAudio())
-            val storedDetectionThreshold = sharedPrefHelper.getVideoDetectionThreshold()
+            isAutoPipEnabled.set(sharedPrefHelper.appearance.getIsAutoPipEnabled())
+            regularThreadsCount.set(sharedPrefHelper.download.getRegularDownloaderThreadCount())
+            m3u8ThreadsCount.set(sharedPrefHelper.download.getM3u8DownloaderThreadCount())
+            maxConcurrentDownloads.set(sharedPrefHelper.download.getMaxConcurrentDownloads())
+            isCheckOnAudio.set(sharedPrefHelper.detection.getIsCheckOnAudio())
+            val storedDetectionThreshold = sharedPrefHelper.detection.getVideoDetectionThreshold()
             val normalizedDetectionThreshold =
                 VideoDetectionThresholdSlider.normalizeBytes(storedDetectionThreshold)
             videoDetectionThreshold.set(normalizedDetectionThreshold)
             if (normalizedDetectionThreshold != storedDetectionThreshold) {
-                sharedPrefHelper.setVideoDetectionThreshold(normalizedDetectionThreshold)
+                sharedPrefHelper.detection.setVideoDetectionThreshold(normalizedDetectionThreshold)
             }
-            isLockPortrait.set(sharedPrefHelper.getIsLockPortrait())
-            isDrmEnabled.set(sharedPrefHelper.getIsDrmEnabled())
+            isLockPortrait.set(sharedPrefHelper.appearance.getIsLockPortrait())
+            isDrmEnabled.set(sharedPrefHelper.browser.getIsDrmEnabled())
             runOnMain { storageType.set(fileUtil.downloadStorage.selection.toUiType()) }
             refreshStorageInfo()
         }
@@ -136,7 +136,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             if (isDrmEnabled.get() != isEnabled) {
                 isDrmEnabled.set(isEnabled)
-                sharedPrefHelper.setIsDrmEnabled(isEnabled)
+                sharedPrefHelper.browser.setIsDrmEnabled(isEnabled)
             }
         }
     }
@@ -144,14 +144,14 @@ class SettingsViewModel @Inject constructor(
     fun setSearchEngine(engine: SharedPrefHelper.SearchEngine) {
         viewModelScope.launch(Dispatchers.IO) {
             searchEngine.set(engine)
-            sharedPrefHelper.setSearchEngine(engine)
+            sharedPrefHelper.browser.setSearchEngine(engine)
         }
     }
 
     fun setFilenameTemplate(template: String) {
         viewModelScope.launch(Dispatchers.IO) {
             filenameTemplate.set(template)
-            sharedPrefHelper.setDownloadFilenameTemplate(template)
+            sharedPrefHelper.download.setDownloadFilenameTemplate(template)
         }
     }
 
@@ -201,21 +201,21 @@ class SettingsViewModel @Inject constructor(
     fun setUseLegacyM3u8Detection(isTurnedOn: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isUseLegacyM3u8Detection.set(isTurnedOn)
-            sharedPrefHelper.setIsUseLegacyM3u8Detection(isTurnedOn)
+            sharedPrefHelper.detection.setIsUseLegacyM3u8Detection(isTurnedOn)
         }
     }
 
     fun setIsRemuxOnlyLiveRegularDownloads(isTurnedOn: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isRemuxOnlyLiveRegularDownloads.set(isTurnedOn)
-            sharedPrefHelper.setIsProcessOnlyLiveDownloadFfmpeg(isTurnedOn)
+            sharedPrefHelper.download.setIsProcessOnlyLiveDownloadFfmpeg(isTurnedOn)
         }
     }
 
     fun setIsRemuxOnlyRegularDownloads(isTurnedOn: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isAlwaysRemuxRegularDownloads.set(isTurnedOn)
-            sharedPrefHelper.setIsProcessDownloadFfmpeg(isTurnedOn)
+            sharedPrefHelper.download.setIsProcessDownloadFfmpeg(isTurnedOn)
         }
     }
 
@@ -223,21 +223,21 @@ class SettingsViewModel @Inject constructor(
     fun setForceStreamDownloading(isTurnedOn: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isForceStreamDownloading.set(isTurnedOn)
-            sharedPrefHelper.setIsForceStreamDownload(isTurnedOn)
+            sharedPrefHelper.download.setIsForceStreamDownload(isTurnedOn)
         }
     }
 
     fun setForceStreamDetection(isTurnedOn: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isForceStreamDetection.set(isTurnedOn)
-            sharedPrefHelper.setIsForceStreamDetection(isTurnedOn)
+            sharedPrefHelper.detection.setIsForceStreamDetection(isTurnedOn)
         }
     }
 
     fun setIsLockPortrait(isLock: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isLockPortrait.set(isLock)
-            sharedPrefHelper.setIsLockPortrait(isLock)
+            sharedPrefHelper.appearance.setIsLockPortrait(isLock)
         }
     }
 
@@ -248,7 +248,7 @@ class SettingsViewModel @Inject constructor(
     fun setIsInterruptInterceptedResources(isTurnedOn: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isInterruptIntreceptedResources.set(isTurnedOn)
-            sharedPrefHelper.setIsInterruptInterceptedResources(isTurnedOn)
+            sharedPrefHelper.download.setIsInterruptInterceptedResources(isTurnedOn)
         }
     }
 
@@ -282,14 +282,14 @@ class SettingsViewModel @Inject constructor(
     fun setIsFindVideoByUrl(isFind: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isFindVideoByUrl.set(isFind)
-            sharedPrefHelper.saveIsFindByUrl(isFind)
+            sharedPrefHelper.detection.saveIsFindByUrl(isFind)
         }
     }
 
     fun setIsFilterShortVideos(isFilter: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isFilterShortVideos.set(isFilter)
-            sharedPrefHelper.saveIsFilterShortVideos(isFilter)
+            sharedPrefHelper.detection.saveIsFilterShortVideos(isFilter)
         }
     }
 
@@ -297,44 +297,44 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val value = seconds.coerceIn(5, 120)
             shortVideoFilterDurationSeconds.set(value)
-            sharedPrefHelper.saveShortVideoFilterDurationSeconds(value)
+            sharedPrefHelper.detection.saveShortVideoFilterDurationSeconds(value)
         }
     }
 
     fun setIsAutoTranslatePages(isAutoTranslate: Boolean) {
         isAutoTranslatePages.set(isAutoTranslate)
         viewModelScope.launch(Dispatchers.IO) {
-            sharedPrefHelper.saveIsAutoTranslatePages(isAutoTranslate)
+            sharedPrefHelper.browser.saveIsAutoTranslatePages(isAutoTranslate)
         }
     }
 
     fun setIsAdBlockingEnabled(isEnabled: Boolean) {
         isAdBlockingEnabled.set(isEnabled)
         viewModelScope.launch(Dispatchers.IO) {
-            sharedPrefHelper.setIsAdBlockingEnabled(isEnabled)
+            sharedPrefHelper.browser.setIsAdBlockingEnabled(isEnabled)
         }
     }
 
     fun setIsCheckIfEveryUrlOnM3u8(isCheck: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isCheckIfEveryRequestOnM3u8.set(isCheck)
-            sharedPrefHelper.saveIsCheckEveryOnM3u8(isCheck)
+            sharedPrefHelper.detection.saveIsCheckEveryOnM3u8(isCheck)
         }
     }
 
     fun setIsCheckOnAudio(isCheck: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isCheckOnAudio.set(isCheck)
-            sharedPrefHelper.saveIsCheckOnAudio(isCheck)
+            sharedPrefHelper.detection.saveIsCheckOnAudio(isCheck)
         }
     }
 
     fun setIsAutoTheme(isChecked: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isAutoDarkMode.set(isChecked)
-            sharedPrefHelper.setIsAutoTheme(isChecked)
+            sharedPrefHelper.appearance.setIsAutoTheme(isChecked)
 
-            val isDark = sharedPrefHelper.isDarkMode()
+            val isDark = sharedPrefHelper.appearance.isDarkMode()
             setIsDarkMode(isDark)
         }
     }
@@ -343,7 +343,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isDarkMode.set(isDark)
             delay(300)
-            sharedPrefHelper.setIsDarkMode(isDark)
+            sharedPrefHelper.appearance.setIsDarkMode(isDark)
             setDarkMode(isDark)
         }
     }
@@ -352,7 +352,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isAutoPipEnabled.set(enabled)
             delay(300)
-            sharedPrefHelper.setIsAutoPipEnabled(enabled)
+            sharedPrefHelper.appearance.setIsAutoPipEnabled(enabled)
         }
     }
 
@@ -363,7 +363,7 @@ class SettingsViewModel @Inject constructor(
     fun setIsCheckEveryRequestOnVideo(isCheck: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             isCheckEveryRequestOnVideo.set(isCheck)
-            sharedPrefHelper.saveIsCheck(isCheck)
+            sharedPrefHelper.detection.saveIsCheck(isCheck)
         }
     }
 
@@ -371,7 +371,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isDesktopMode.set(isDesktop)
 
-            sharedPrefHelper.saveIsDesktop(isDesktop)
+            sharedPrefHelper.browser.saveIsDesktop(isDesktop)
         }
     }
 
@@ -387,7 +387,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isShowVideoAlert.set(true)
 
-            sharedPrefHelper.setIsShowVideoAlert(true)
+            sharedPrefHelper.detection.setIsShowVideoAlert(true)
         }
     }
 
@@ -395,7 +395,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isShowVideoAlert.set(false)
 
-            sharedPrefHelper.setIsShowVideoAlert(false)
+            sharedPrefHelper.detection.setIsShowVideoAlert(false)
         }
     }
 
@@ -403,7 +403,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isShowVideoActionButton.set(true)
 
-            sharedPrefHelper.setIsShowActionButton(true)
+            sharedPrefHelper.detection.setIsShowActionButton(true)
         }
     }
 
@@ -411,13 +411,13 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             isShowVideoActionButton.set(false)
 
-            sharedPrefHelper.setIsShowActionButton(false)
+            sharedPrefHelper.detection.setIsShowActionButton(false)
         }
     }
 
     fun setIsFirstStart(isFirstStart: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            sharedPrefHelper.setIsFirstStart(isFirstStart)
+            sharedPrefHelper.appearance.setIsFirstStart(isFirstStart)
         }
     }
 
@@ -435,7 +435,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val finalCount = max(1, progress)
             m3u8ThreadsCount.set(finalCount)
-            sharedPrefHelper.setM3u8DownloaderThreadCount(finalCount)
+            sharedPrefHelper.download.setM3u8DownloaderThreadCount(finalCount)
         }
     }
 
@@ -443,7 +443,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val finalCount = max(1, progress)
             regularThreadsCount.set(finalCount)
-            sharedPrefHelper.setRegularDownloaderThreadCount(finalCount)
+            sharedPrefHelper.download.setRegularDownloaderThreadCount(finalCount)
         }
     }
 
@@ -451,7 +451,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val finalCount = progress.coerceIn(1, 5)
             maxConcurrentDownloads.set(finalCount)
-            sharedPrefHelper.setMaxConcurrentDownloads(finalCount)
+            sharedPrefHelper.download.setMaxConcurrentDownloads(finalCount)
         }
     }
 
@@ -468,7 +468,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun selectStorage(selection: StorageSelection) {
-        fileUtil.downloadStorage.select(sharedPrefHelper, selection)
+        fileUtil.downloadStorage.select(sharedPrefHelper.download, selection)
         storageType.set(selection.toUiType())
         refreshStorageInfo()
     }
@@ -524,7 +524,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val finalResult = max(0, progress)
             videoDetectionThreshold.set(finalResult)
-            sharedPrefHelper.setVideoDetectionThreshold(finalResult)
+            sharedPrefHelper.detection.setVideoDetectionThreshold(finalResult)
         }
     }
 }

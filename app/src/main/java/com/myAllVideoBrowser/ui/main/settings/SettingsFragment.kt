@@ -10,18 +10,17 @@ import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
-import android.widget.Toast
 import androidx.core.view.isVisible
 import androidx.databinding.Observable
 import androidx.fragment.app.FragmentContainerView
-import androidx.fragment.app.FragmentTransaction
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.lifecycle.Lifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.myAllVideoBrowser.R
 import com.myAllVideoBrowser.contentblock.ContentBlockEngineStatus
@@ -38,7 +37,6 @@ import com.myAllVideoBrowser.util.IntentUtil
 import com.myAllVideoBrowser.util.SharedPrefHelper
 import com.myAllVideoBrowser.util.SystemUtil
 import com.myAllVideoBrowser.util.VideoDetectionThresholdSlider
-import java.util.Locale
 import java.text.DateFormat
 import java.util.Date
 import javax.inject.Inject
@@ -76,6 +74,7 @@ class SettingsFragment : BaseFragment() {
     private var detectionAdvancedExpanded = false
     private var downloadingAdvancedExpanded = false
     private var settingsSearchQuery = ""
+    private val settingViews = mutableMapOf<Int, View>()
     private var pendingCookieExportContent: String = ""
 
     private val pickCookieProfileLauncher = registerForActivityResult(
@@ -255,6 +254,7 @@ class SettingsFragment : BaseFragment() {
     }
 
     override fun onDestroyView() {
+        settingViews.clear()
         settingsViewModel.isAdBlockingEnabled.removeOnPropertyChangedCallback(
             contentBlockEnabledCallback
         )
@@ -337,40 +337,22 @@ class SettingsFragment : BaseFragment() {
     }
 
     private fun setupAdvancedSections() {
-        dataBinding.detectionAdvancedHeader.setOnClickListener {
-            detectionAdvancedExpanded = !detectionAdvancedExpanded
-            renderAdvancedSections()
+        with(dataBinding) {
+            val detection = View.OnClickListener {
+                detectionAdvancedExpanded = !detectionAdvancedExpanded
+                applySettingsSearchFilter()
+            }
+            val downloading = View.OnClickListener {
+                downloadingAdvancedExpanded = !downloadingAdvancedExpanded
+                applySettingsSearchFilter()
+            }
+            detectionAdvancedHeader.setOnClickListener(detection)
+            detectionAdvancedToggle.setOnClickListener(detection)
+            downloadingAdvancedHeader.setOnClickListener(downloading)
+            downloadingAdvancedToggle.setOnClickListener(downloading)
+            settingsSearchQuery = settingsSearchInput.text?.toString().orEmpty()
         }
-        dataBinding.detectionAdvancedToggle.setOnClickListener {
-            detectionAdvancedExpanded = !detectionAdvancedExpanded
-            renderAdvancedSections()
-        }
-        dataBinding.downloadingAdvancedHeader.setOnClickListener {
-            downloadingAdvancedExpanded = !downloadingAdvancedExpanded
-            renderAdvancedSections()
-        }
-        dataBinding.downloadingAdvancedToggle.setOnClickListener {
-            downloadingAdvancedExpanded = !downloadingAdvancedExpanded
-            renderAdvancedSections()
-        }
-        renderAdvancedSections()
-    }
-
-    private fun renderAdvancedSections() {
-        if (settingsSearchQuery.isNotBlank()) {
-            return
-        }
-
-        dataBinding.detectionAdvancedContainer.visibility =
-            if (detectionAdvancedExpanded) View.VISIBLE else View.GONE
-        dataBinding.downloadingAdvancedContainer.visibility =
-            if (downloadingAdvancedExpanded) View.VISIBLE else View.GONE
-        dataBinding.detectionAdvancedToggle.setText(
-            if (detectionAdvancedExpanded) R.string.settings_hide_advanced else R.string.settings_show_advanced
-        )
-        dataBinding.downloadingAdvancedToggle.setText(
-            if (downloadingAdvancedExpanded) R.string.settings_hide_advanced else R.string.settings_show_advanced
-        )
+        applySettingsSearchFilter()
     }
 
     private fun setupSettingsSearch() {
@@ -412,254 +394,27 @@ class SettingsFragment : BaseFragment() {
     }
 
     private fun applySettingsSearchFilter() {
-        val query = settingsSearchQuery.trim().lowercase(Locale.getDefault())
-        if (query.isBlank()) {
-            showAllSettingsRows()
-            dataBinding.settingsNoResults.visibility = View.GONE
-            renderAdvancedSections()
-            return
+        val visibility = SettingsCatalog.visibility(
+            settingsSearchQuery, detectionAdvancedExpanded, downloadingAdvancedExpanded
+        ) { id ->
+            if (id == R.string.short_video_filter_duration) {
+                getString(id, settingsViewModel.shortVideoFilterDurationSeconds.get())
+            } else getString(id)
         }
-
-        fun matches(vararg values: String): Boolean {
-            return values.any { it.lowercase(Locale.getDefault()).contains(query) }
+        with(dataBinding) {
+            visibility.rows.forEach { (id, visible) ->
+                settingViews.getOrPut(id) { requireNotNull(root.findViewById<View>(id)) }.isVisible = visible
+            }
+            settingsNoResults.isVisible = visibility.noResults
+            if (settingsSearchQuery.isBlank()) {
+                detectionAdvancedToggle.setText(
+                    if (detectionAdvancedExpanded) R.string.settings_hide_advanced else R.string.settings_show_advanced
+                )
+                downloadingAdvancedToggle.setText(
+                    if (downloadingAdvancedExpanded) R.string.settings_hide_advanced else R.string.settings_show_advanced
+                )
+            }
         }
-
-        fun setVisible(view: View, visible: Boolean) {
-            view.visibility = if (visible) View.VISIBLE else View.GONE
-        }
-
-        val generalSection = matches(
-            getString(R.string.settings_general),
-            getString(R.string.settings_general_subtitle)
-        )
-        val clearCookies = generalSection || matches(
-            getString(R.string.settings_clear_browser_cookies),
-            "cookies"
-        )
-        val autoTheme = generalSection || matches(getString(R.string.is_auto_dark), "theme")
-        val darkMode = generalSection || matches(getString(R.string.dark_mode), "theme", "night")
-        val desktopMode = generalSection || matches(getString(R.string.desktop_mode), "desktop")
-        val lockOrientation = generalSection || matches(
-            getString(R.string.lock_screen_orientation_portrait),
-            "orientation"
-        )
-        val drm = generalSection || matches(getString(R.string.drm_permission_title), "drm")
-        val searchEngine = generalSection || matches(
-            getString(R.string.search_engine),
-            getString(R.string.search_engine_bing),
-            getString(R.string.search_engine_duckduckgo),
-            getString(R.string.search_engine_baidu),
-            getString(R.string.search_engine_google)
-        )
-        val proxySettings = generalSection || matches(
-            getString(R.string.proxies),
-            getString(R.string.proxies_subtitle),
-            "proxy",
-            "dns"
-        )
-        val autoTranslate = generalSection || matches(getString(R.string.auto_translate_pages))
-        val adFilter = generalSection || matches(
-            getString(R.string.ad_filter_title),
-            getString(R.string.ad_filter_summary),
-            "ad block",
-            "tracking"
-        )
-        setVisible(dataBinding.layoutClearCookie, clearCookies)
-        setVisible(dataBinding.dividerAfterClearCookie, clearCookies)
-        setVisible(dataBinding.isAutoThemeCheckBox, autoTheme)
-        setVisible(dataBinding.isDarkModeCheckBox, darkMode)
-        setVisible(dataBinding.isDesktopModeCheckBox, desktopMode)
-        setVisible(dataBinding.lockOrientationCheckBox, lockOrientation)
-        setVisible(dataBinding.drmEnabledCheckBox, drm)
-        setVisible(dataBinding.layoutSearchEngine, searchEngine)
-        setVisible(dataBinding.layoutProxySettings, proxySettings)
-        setVisible(dataBinding.adFilterContainer, adFilter)
-        setVisible(dataBinding.autoTranslatePagesCheckBox, autoTranslate)
-
-        val detectionSection = matches(
-            getString(R.string.settings_detection),
-            getString(R.string.settings_detection_subtitle)
-        )
-        val videoAlert = detectionSection || matches(getString(R.string.show_video_found_alert))
-        val videoButton = detectionSection || matches(getString(R.string.show_action_button))
-        val findByUrl = detectionSection || matches(getString(R.string.find_videos_by_url))
-        val filterShort = detectionSection || matches(
-            getString(R.string.filter_short_videos),
-            getString(R.string.short_video_filter_duration, settingsViewModel.shortVideoFilterDurationSeconds.get())
-        )
-        val detectionAdvancedSection = detectionSection || matches(
-            getString(R.string.settings_detection_advanced),
-            getString(R.string.settings_show_advanced),
-            getString(R.string.settings_hide_advanced)
-        )
-        val checkMp4 = detectionAdvancedSection || matches(getString(R.string.check_every_request_on_video_mp4))
-        val checkM3u8 = detectionAdvancedSection || matches(getString(R.string.check_every_request_on_video_m3u8))
-        val checkAudio = detectionAdvancedSection || matches(getString(R.string.check_every_request_on_audio))
-        val forceStreamDetection = detectionAdvancedSection || matches(getString(R.string.force_stream_detection))
-        val legacyM3u8 = detectionAdvancedSection || matches(getString(R.string.use_legacy_m3u8_detection))
-        val hasDetectionAdvanced = checkMp4 || checkM3u8 || checkAudio || forceStreamDetection || legacyM3u8
-        setVisible(dataBinding.showVideoAlertCheckBox, videoAlert)
-        setVisible(dataBinding.showVideoActionButtonCheckBox, videoButton)
-        setVisible(dataBinding.findVideosByUrl, findByUrl)
-        setVisible(dataBinding.filterShortVideos, filterShort)
-        setVisible(dataBinding.shortVideoDurationContainer, filterShort)
-        setVisible(dataBinding.detectionAdvancedHeader, hasDetectionAdvanced)
-        setVisible(dataBinding.detectionAdvancedContainer, hasDetectionAdvanced)
-        setVisible(dataBinding.isCheckEveryRequestOnMp4, checkMp4)
-        setVisible(dataBinding.isCheckEveryRequestOnM3u8, checkM3u8)
-        setVisible(dataBinding.isCheckEveryRequestOnAudio, checkAudio)
-        setVisible(dataBinding.isForceStreamDetection, forceStreamDetection)
-        setVisible(dataBinding.isUseLegacyM3u8Detection, legacyM3u8)
-
-        val downloadingSection = matches(
-            getString(R.string.settings_downloading),
-            getString(R.string.settings_downloading_subtitle)
-        )
-        val downloadingAdvancedSection = downloadingSection || matches(
-            getString(R.string.settings_downloading_advanced),
-            getString(R.string.settings_show_advanced),
-            getString(R.string.settings_hide_advanced)
-        )
-        val forceStreamDownloading = downloadingAdvancedSection || matches(getString(R.string.force_stream_downloading))
-        val remuxRegular = downloadingAdvancedSection || matches(getString(R.string.is_always_remux_regular_downloads))
-        val remuxLive = downloadingAdvancedSection || matches(getString(R.string.is_remux_only_live_regular_downloads))
-        val interruptResources = downloadingAdvancedSection || matches(getString(R.string.is_interrupt_intrecepted_resources))
-        val filenameTemplate = downloadingAdvancedSection || matches(
-            getString(R.string.filename_template_title),
-            getString(R.string.filename_template_summary),
-            "template",
-            "filename"
-        )
-        val ytdlpUpdate = downloadingAdvancedSection || matches(
-            getString(R.string.ytdlp_update_title),
-            getString(R.string.ytdlp_update_button),
-            "yt-dlp"
-        )
-        val cookieProfiles = downloadingAdvancedSection || matches(
-            getString(R.string.cookie_profiles_title),
-            getString(R.string.cookie_profiles_import),
-            getString(R.string.cookie_profiles_export),
-            "cookie"
-        )
-        val maxConcurrent = downloadingAdvancedSection || matches(getString(R.string.max_concurrent_downloads), "concurrent", "queue")
-        val regularThreads = downloadingAdvancedSection || matches(getString(R.string.regular_threads_count), "regular")
-        val m3u8Threads = downloadingAdvancedSection || matches(getString(R.string.m3u8_threads_count), "m3u8")
-        val detectionThreshold = downloadingAdvancedSection || matches(getString(R.string.video_detection_threshold))
-        val hasDownloadingAdvanced = forceStreamDownloading ||
-            remuxRegular ||
-            remuxLive ||
-            interruptResources ||
-            filenameTemplate ||
-            ytdlpUpdate ||
-            cookieProfiles ||
-            maxConcurrent ||
-            regularThreads ||
-            m3u8Threads ||
-            detectionThreshold
-        setVisible(dataBinding.downloadingAdvancedHeader, hasDownloadingAdvanced)
-        setVisible(dataBinding.downloadingAdvancedContainer, hasDownloadingAdvanced)
-        setVisible(dataBinding.isForceStreamDownloading, forceStreamDownloading)
-        setVisible(dataBinding.isAlwaysRemuxRegularDownloads, remuxRegular)
-        setVisible(dataBinding.isRemuxOnlyLiveRegularDownloads, remuxLive)
-        setVisible(dataBinding.isInterruptIntreceptedResources, interruptResources)
-        setVisible(dataBinding.filenameTemplateContainer, filenameTemplate)
-        setVisible(dataBinding.ytdlpUpdateContainer, ytdlpUpdate)
-        setVisible(dataBinding.cookieProfileContainer, cookieProfiles)
-        setVisible(dataBinding.maxConcurrentDownloadsContainer, maxConcurrent)
-        setVisible(dataBinding.regularContainer, regularThreads)
-        setVisible(dataBinding.m3u8Container, m3u8Threads)
-        setVisible(dataBinding.videoDetectionThreshold, detectionThreshold)
-
-        val storageSection = matches(
-            getString(R.string.downloads_location),
-            getString(R.string.settings_storage_subtitle),
-            getString(R.string.downloads_folder),
-            getString(R.string.hidden_folder),
-            getString(R.string.sd_app_folder)
-        )
-        val openDownloadFolder = storageSection || matches(
-            getString(R.string.settings_open_download_folder),
-            getString(R.string.settings_open_download_folder_subtitle),
-            "folder"
-        )
-        val migrationCenter = storageSection || matches(
-            getString(R.string.migration_center_title),
-            getString(R.string.migration_center_subtitle),
-            getString(R.string.migration_center_import_button),
-            getString(R.string.migration_center_export_button),
-            getString(R.string.migration_center_bridge_title),
-            getString(R.string.migration_center_new_title),
-            "migration",
-            "backup",
-            "import",
-            "export",
-            "legacy"
-        )
-        setVisible(
-            dataBinding.settingsGeneralCard,
-            clearCookies || autoTheme || darkMode || desktopMode || lockOrientation || drm ||
-                searchEngine || proxySettings || autoTranslate || adFilter
-        )
-        setVisible(
-            dataBinding.settingsDetectionCard,
-            videoAlert || videoButton || findByUrl || filterShort || hasDetectionAdvanced
-        )
-        setVisible(dataBinding.settingsDownloadingCard, hasDownloadingAdvanced)
-        setVisible(dataBinding.layoutMigrationCenter, migrationCenter)
-        setVisible(dataBinding.layoutOpenDownloadFolder, openDownloadFolder)
-        setVisible(dataBinding.settingsStorageCard, storageSection || openDownloadFolder || migrationCenter)
-
-        val anyMatch = dataBinding.settingsGeneralCard.isVisible ||
-            dataBinding.settingsDetectionCard.isVisible ||
-            dataBinding.settingsDownloadingCard.isVisible ||
-            dataBinding.settingsStorageCard.isVisible
-        dataBinding.settingsNoResults.isVisible = !anyMatch
-    }
-
-    private fun showAllSettingsRows() {
-        listOf(
-            dataBinding.settingsGeneralCard,
-            dataBinding.settingsDetectionCard,
-            dataBinding.settingsDownloadingCard,
-            dataBinding.settingsStorageCard,
-            dataBinding.layoutClearCookie,
-            dataBinding.dividerAfterClearCookie,
-            dataBinding.isAutoThemeCheckBox,
-            dataBinding.isDarkModeCheckBox,
-            dataBinding.isAutoPipCheckBox,
-            dataBinding.isDesktopModeCheckBox,
-            dataBinding.lockOrientationCheckBox,
-            dataBinding.drmEnabledCheckBox,
-            dataBinding.layoutSearchEngine,
-            dataBinding.layoutProxySettings,
-            dataBinding.adFilterContainer,
-            dataBinding.autoTranslatePagesCheckBox,
-            dataBinding.showVideoAlertCheckBox,
-            dataBinding.showVideoActionButtonCheckBox,
-            dataBinding.findVideosByUrl,
-            dataBinding.filterShortVideos,
-            dataBinding.shortVideoDurationContainer,
-            dataBinding.detectionAdvancedHeader,
-            dataBinding.isCheckEveryRequestOnMp4,
-            dataBinding.isCheckEveryRequestOnM3u8,
-            dataBinding.isCheckEveryRequestOnAudio,
-            dataBinding.isForceStreamDetection,
-            dataBinding.isUseLegacyM3u8Detection,
-            dataBinding.downloadingAdvancedHeader,
-            dataBinding.isForceStreamDownloading,
-            dataBinding.isAlwaysRemuxRegularDownloads,
-            dataBinding.isRemuxOnlyLiveRegularDownloads,
-            dataBinding.isInterruptIntreceptedResources,
-            dataBinding.filenameTemplateContainer,
-            dataBinding.ytdlpUpdateContainer,
-            dataBinding.cookieProfileContainer,
-            dataBinding.maxConcurrentDownloadsContainer,
-            dataBinding.regularContainer,
-            dataBinding.m3u8Container,
-            dataBinding.videoDetectionThreshold,
-            dataBinding.layoutMigrationCenter,
-            dataBinding.layoutOpenDownloadFolder
-        ).forEach { it.visibility = View.VISIBLE }
     }
 
     private fun handleUIEvents() {

@@ -1,13 +1,15 @@
 package com.myAllVideoBrowser.util
 
 import android.content.Context
-import android.content.SharedPreferences
-import androidx.core.content.edit
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.myAllVideoBrowser.data.local.GeneratedProxyCreds
 import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.model.Proxy
+import com.myAllVideoBrowser.util.preferences.AppearancePreferences
+import com.myAllVideoBrowser.util.preferences.BrowserPreferences
+import com.myAllVideoBrowser.util.preferences.DetectionPreferences
+import com.myAllVideoBrowser.util.preferences.DownloadPreferences
+import com.myAllVideoBrowser.util.preferences.NetworkPreferences
 import com.myAllVideoBrowser.util.storage.StoragePreferences
 import com.myAllVideoBrowser.util.storage.StorageSelection
 import javax.inject.Inject
@@ -15,60 +17,12 @@ import javax.inject.Singleton
 
 @Singleton
 class SharedPrefHelper @Inject constructor(
-    private val context: Context,
-    private val appUtil: AppUtil
+    context: Context,
+    appUtil: AppUtil
 ) : StoragePreferences {
     companion object {
         const val PREF_KEY = "settings_prefs"
-        private const val IS_DESKTOP = "IS_DESKTOP"
-        private const val IS_FIND_BY_URL = "IS_FIND_BY_URL"
-        private const val IS_FILTER_SHORT_VIDEOS = "IS_FILTER_SHORT_VIDEOS"
-        private const val IS_CHECK_EVERY_REQUEST = "IS_CHECK_EVERY_REQUEST"
-        private const val IS_PROXY_TURN_ON = "IS_PROXY_TURN_ON"
-        private const val IS_FIRST_START = "IS_FIRST_START"
-        private const val IS_SHOW_VIDEO_ALERT = "IS_SHOW_VIDEO_ALERT"
-        private const val IS_SHOW_VIDEO_ACTION_BUTTON = "IS_SHOW_VIDEO_ACTION_BUTTON"
-        private const val IS_EXTERNAL_USE = "IS_EXTERNAL_USE"
-        private const val IS_APP_DIR_USE = "IS_APP_DIR_USE"
-        private const val IS_DARK_MODE = "IS_DARK_MODE"
         const val REGULAR_THREAD_COUNT = "REGULAR_THREAD_COUNT"
-        private const val M3U8_THREAD_COUNT = "M3U8_THREAD_COUNT"
-        private const val MAX_CONCURRENT_DOWNLOADS = "MAX_CONCURRENT_DOWNLOADS"
-        private const val IS_AUTO_PIP = "IS_AUTO_PIP"
-        // Keep persisted key spelling for backwards compatibility with existing installs.
-        private const val VIDEO_DETECTION_THRESHOLD = "VIDEO_DETECTION_TRESHOLD"
-        private const val IS_LOCK_PORTRAIT = "IS_LOCK_PORTRAIT"
-        private const val USER_PROXY_CHAIN = "USER_PROXY_CHAIN"
-        private const val IS_CHECK_EVERY_ON_M3U8 = "IS_CHECK_EVERY_ON_M3U8"
-        private const val IS_AUTO_THEME = "IS_AUTO_THEME"
-        private const val IS_CHECK_ON_AUDIO = "IS_CHECK_ON_AUDIO"
-        private const val IS_FORCE_STREAM_DOWNLOAD = "IS_FORCE_STREAM_DOWNLOAD"
-
-        private const val IS_FORCE_STREAM_DETECTION = "IS_FORCE_STREAM_DETECTION"
-
-        private const val IS_PROCESS_DOWNLOAD_FFMPEG = "IS_PROCESS_DOWNLOAD_FFMPEG"
-        private const val IS_PROCESS_ONLY_LIVE_DOWNLOAD_FFMPEG =
-            "IS_PROCESS_ONLY_LIVE_DOWNLOAD_FFMPEG"
-        private const val IS_INTERRUPT_INTERCEPTED_RESOURCES =
-            "IS_INTERRUPT_INTERCEPTED_RESOURCES"
-        private const val GENERATED_CREDENTIALS = "GENERATED_CREDENTIALS"
-        private const val IS_DOH_ON = "IS_DOH_ON"
-        private const val SELECTED_DNS_PROVIDER = "SELECTED_DNS_PROVIDER"
-        private const val CUSTOM_DNS_URL = "CUSTOM_DNS_URL"
-        private const val IS_USE_LEGACY_M3U8_DETECTION = "IS_USE_LEGACY_M3U8_DETECTION"
-
-        private const val IS_DRM_ENABLED = "IS_DRM_ENABLED"
-        private const val SHORT_VIDEO_FILTER_DURATION_SECONDS =
-            "SHORT_VIDEO_FILTER_DURATION_SECONDS"
-        private const val IS_AUTO_TRANSLATE_PAGES = "IS_AUTO_TRANSLATE_PAGES"
-        private const val IS_AD_BLOCKING_ENABLED = "IS_AD_BLOCKING_ENABLED"
-        private const val BROWSER_SESSION_TABS = "BROWSER_SESSION_TABS"
-        private const val BROWSER_SESSION_CURRENT_INDEX = "BROWSER_SESSION_CURRENT_INDEX"
-        private const val VIDEO_DETECTION_BUTTON_X_RATIO = "VIDEO_DETECTION_BUTTON_X_RATIO"
-        private const val VIDEO_DETECTION_BUTTON_Y_RATIO = "VIDEO_DETECTION_BUTTON_Y_RATIO"
-        private const val SEARCH_ENGINE = "SEARCH_ENGINE"
-        private const val DOWNLOAD_FILENAME_TEMPLATE = "DOWNLOAD_FILENAME_TEMPLATE"
-        private const val HOME_DEFAULT_SITES_MIGRATED = "HOME_DEFAULT_SITES_MIGRATED"
         val DEFAULT_SEARCH_ENGINE = SearchEngine.BAIDU
     }
 
@@ -80,490 +34,107 @@ class SharedPrefHelper @Inject constructor(
     }
 
     private val gson = Gson()
-
-    private var sharedPreferences: SharedPreferences =
-        context.getSharedPreferences(PREF_KEY, Context.MODE_PRIVATE)
-
-    fun saveIsDesktop(isDesktop: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_DESKTOP, isDesktop)
-        }
-    }
-
-    fun getIsDesktop(): Boolean {
-        return sharedPreferences.getBoolean(IS_DESKTOP, false)
-    }
-
-    fun saveIsFindByUrl(isFind: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_FIND_BY_URL, isFind)
-        }
-    }
-
-    fun isFindVideoByUrl(): Boolean {
-        return sharedPreferences.getBoolean(IS_FIND_BY_URL, true)
-    }
-
-    fun saveIsFilterShortVideos(isFilter: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_FILTER_SHORT_VIDEOS, isFilter)
-        }
-    }
-
-    fun isFilterShortVideos(): Boolean {
-        return sharedPreferences.getBoolean(IS_FILTER_SHORT_VIDEOS, true)
-    }
-
-    fun saveShortVideoFilterDurationSeconds(seconds: Int) {
-        sharedPreferences.edit {
-            putInt(SHORT_VIDEO_FILTER_DURATION_SECONDS, seconds.coerceIn(5, 120))
-        }
-    }
-
-    fun getShortVideoFilterDurationSeconds(): Int {
-        return sharedPreferences.getInt(SHORT_VIDEO_FILTER_DURATION_SECONDS, 40)
-            .coerceIn(5, 120)
-    }
-
-    fun saveIsAutoTranslatePages(isAutoTranslate: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_AUTO_TRANSLATE_PAGES, isAutoTranslate)
-        }
-    }
-
-    fun isAutoTranslatePages(): Boolean {
-        return sharedPreferences.getBoolean(IS_AUTO_TRANSLATE_PAGES, false)
-    }
-
-    fun setIsAdBlockingEnabled(isEnabled: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_AD_BLOCKING_ENABLED, isEnabled)
-        }
-    }
-
-    fun isAdBlockingEnabled(): Boolean {
-        return sharedPreferences.getBoolean(IS_AD_BLOCKING_ENABLED, true)
-    }
-
-    fun saveIsCheck(isCheck: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_CHECK_EVERY_REQUEST, isCheck)
-        }
-    }
-
-    fun isCheckEveryRequestOnVideo(): Boolean {
-        return sharedPreferences.getBoolean(IS_CHECK_EVERY_REQUEST, true)
-    }
-
-    fun getIsProxyOn(): Boolean {
-        return sharedPreferences.getBoolean(IS_PROXY_TURN_ON, false)
-    }
-
-    fun setIsProxyOn(isTurnedOn: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_PROXY_TURN_ON, isTurnedOn)
-        }
-    }
-
-    fun getIsFirstStart(): Boolean {
-        return sharedPreferences.getBoolean(IS_FIRST_START, true)
-    }
-
-    fun setIsFirstStart(isFirstStart: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_FIRST_START, isFirstStart)
-        }
-    }
-
-    fun isShowVideoAlert(): Boolean {
-        return sharedPreferences.getBoolean(IS_SHOW_VIDEO_ALERT, true)
-    }
-
-    fun setIsShowVideoAlert(isShow: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_SHOW_VIDEO_ALERT, isShow)
-        }
-    }
-
-    fun isShowActionButton(): Boolean {
-        return sharedPreferences.getBoolean(IS_SHOW_VIDEO_ACTION_BUTTON, true)
-    }
-
-    fun setIsShowActionButton(isShow: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_SHOW_VIDEO_ACTION_BUTTON, isShow)
-        }
-    }
-
-    override fun readStorage(): StorageSelection {
-        val values = sharedPreferences.all
-        return StorageSelection(
-            external = values[IS_EXTERNAL_USE] as Boolean? ?: FileUtil.isExternalStorageWritable(),
-            appDirectory = values[IS_APP_DIR_USE] as Boolean? ?: false
-        )
-    }
-
-    override fun writeStorage(selection: StorageSelection) {
-        sharedPreferences.edit {
-            putBoolean(IS_EXTERNAL_USE, selection.external)
-            putBoolean(IS_APP_DIR_USE, selection.appDirectory)
-        }
-    }
-
-    fun getIsExternalUse(): Boolean {
-        val defIsExternal = FileUtil.isExternalStorageWritable()
-
-        return sharedPreferences.getBoolean(IS_EXTERNAL_USE, defIsExternal)
-    }
-
-    fun setIsExternalUse(isExternalUse: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_EXTERNAL_USE, isExternalUse)
-        }
-    }
-
-    fun getIsAppDirUse(): Boolean {
-        return sharedPreferences.getBoolean(IS_APP_DIR_USE, false)
-    }
-
-    fun setIsAppDirUse(isAppDirUse: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_APP_DIR_USE, isAppDirUse)
-        }
-    }
-
-    fun isDarkMode(): Boolean {
-        val isNightMode = appUtil.getSystemDefaultThemeIsDark(context)
-
-        if (isAutoTheme()) {
-            return isNightMode
-        }
-
-        return sharedPreferences.getBoolean(
-            IS_DARK_MODE,
-            true
-        )
-    }
-
-    fun isAutoTheme(): Boolean {
-        return sharedPreferences.getBoolean(IS_AUTO_THEME, false)
-    }
-
-    fun setIsAutoTheme(isAuto: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_AUTO_THEME, isAuto)
-        }
-    }
-
-    fun setIsDarkMode(isDarkMode: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_DARK_MODE, isDarkMode)
-        }
-    }
-
-    fun getRegularDownloaderThreadCount(): Int {
-        return maxOf(1, sharedPreferences.getInt(REGULAR_THREAD_COUNT, 1))
-    }
-
-    fun setRegularDownloaderThreadCount(count: Int) {
-        sharedPreferences.edit {
-            putInt(REGULAR_THREAD_COUNT, count)
-        }
-    }
-
-    fun getM3u8DownloaderThreadCount(): Int {
-        return maxOf(1, sharedPreferences.getInt(M3U8_THREAD_COUNT, 3)) // means 4
-    }
-
-    fun setM3u8DownloaderThreadCount(count: Int) {
-        sharedPreferences.edit {
-            putInt(M3U8_THREAD_COUNT, count)
-        }
-    }
-
-    fun getMaxConcurrentDownloads(): Int {
-        return sharedPreferences.getInt(MAX_CONCURRENT_DOWNLOADS, 2).coerceIn(1, 5)
-    }
-
-    fun setMaxConcurrentDownloads(count: Int) {
-        sharedPreferences.edit {
-            putInt(MAX_CONCURRENT_DOWNLOADS, count.coerceIn(1, 5))
-        }
-    }
-
-    fun getIsAutoPipEnabled(): Boolean {
-        return sharedPreferences.getBoolean(IS_AUTO_PIP, false)
-    }
-
-    fun setIsAutoPipEnabled(enabled: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_AUTO_PIP, enabled)
-        }
-    }
-
-    fun getVideoDetectionThreshold(): Int {
-        return sharedPreferences.getInt(VIDEO_DETECTION_THRESHOLD, 5 * 1024 * 1024)
-    }
-
-    fun setVideoDetectionThreshold(count: Int) {
-        sharedPreferences.edit {
-            putInt(VIDEO_DETECTION_THRESHOLD, count)
-        }
-    }
-
-    fun getIsLockPortrait(): Boolean {
-        return sharedPreferences.getBoolean(IS_LOCK_PORTRAIT, true)
-    }
-
-    fun setIsLockPortrait(isLock: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_LOCK_PORTRAIT, isLock)
-        }
-    }
-
-    fun getUserProxyChain(): Array<Proxy> {
-        val proxyString = sharedPreferences.getString(USER_PROXY_CHAIN, null)
-        if (proxyString != null) {
-            try {
-                val proxies = gson.fromJson(proxyString, Array<Proxy>::class.java)
-                return proxies
-            } catch (e: Throwable) {
-                e.printStackTrace()
-            }
-        }
-        return arrayOf(Proxy.noProxy())
-    }
-
-    fun saveUserProxyChain(proxies: Array<Proxy>) {
-        val proxyString = gson.toJson(proxies)
-        sharedPreferences.edit {
-            putString(USER_PROXY_CHAIN, proxyString)
-        }
-    }
-
-
-    fun getIsCheckEveryOnM3u8(): Boolean {
-        return sharedPreferences.getBoolean(IS_CHECK_EVERY_ON_M3U8, true)
-    }
-
-    fun saveIsCheckEveryOnM3u8(isCheck: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_CHECK_EVERY_ON_M3U8, isCheck)
-        }
-    }
-
-    fun getIsCheckOnAudio(): Boolean {
-        return sharedPreferences.getBoolean(IS_CHECK_ON_AUDIO, false)
-    }
-
-    fun saveIsCheckOnAudio(isCheck: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_CHECK_ON_AUDIO, isCheck)
-        }
-    }
-
-    fun getIsForceStreamDownload(): Boolean {
-        return sharedPreferences.getBoolean(IS_FORCE_STREAM_DOWNLOAD, false)
-    }
-
-    fun setIsForceStreamDownload(isForce: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_FORCE_STREAM_DOWNLOAD, isForce)
-        }
-    }
-
-    fun getIsForceStreamDetection(): Boolean {
-        return sharedPreferences.getBoolean(IS_FORCE_STREAM_DETECTION, false)
-    }
-
-    fun setIsForceStreamDetection(isForce: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_FORCE_STREAM_DETECTION, isForce)
-        }
-    }
-
-    fun getIsProcessDownloadFfmpeg(): Boolean {
-        return sharedPreferences.getBoolean(IS_PROCESS_DOWNLOAD_FFMPEG, false)
-    }
-
-    fun setIsProcessDownloadFfmpeg(isProcessFfmpeg: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_PROCESS_DOWNLOAD_FFMPEG, isProcessFfmpeg)
-        }
-    }
-
-    fun getIsProcessOnlyLiveDownloadFfmpeg(): Boolean {
-        return sharedPreferences.getBoolean(IS_PROCESS_ONLY_LIVE_DOWNLOAD_FFMPEG, true)
-    }
-
-    fun setIsProcessOnlyLiveDownloadFfmpeg(isProcessFfmpeg: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_PROCESS_ONLY_LIVE_DOWNLOAD_FFMPEG, isProcessFfmpeg)
-        }
-    }
-
-    fun setIsInterruptInterceptedResources(isTurnedOn: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_INTERRUPT_INTERCEPTED_RESOURCES, isTurnedOn)
-        }
-    }
-
-    fun getIsInterruptInterceptedResources(): Boolean {
-        return sharedPreferences.getBoolean(IS_INTERRUPT_INTERCEPTED_RESOURCES, false)
-    }
-
-    fun setGeneratedCreds(creds: GeneratedProxyCreds) {
-        sharedPreferences.edit {
-            putString(GENERATED_CREDENTIALS, creds.toJson())
-        }
-    }
-
-    fun getGeneratedCreds(): GeneratedProxyCreds {
-        val creds = sharedPreferences.getString(GENERATED_CREDENTIALS, null)
-        return if (creds != null) {
-            val saved = GeneratedProxyCreds.fromJson(creds)
-
-            val hasSpecialChar = saved.localPassword.any { !it.isLetterOrDigit() }
-            if (hasSpecialChar) {
-                val newCreds = GeneratedProxyCreds.generateProxyCredentials()
-                setGeneratedCreds(newCreds)
-                return newCreds
-            }
-            saved
-        } else {
-            val initialCreds = GeneratedProxyCreds.generateProxyCredentials()
-            setGeneratedCreds(initialCreds)
-            initialCreds
-        }
-    }
-
-    fun getIsDohOn(): Boolean {
-        return sharedPreferences.getBoolean(IS_DOH_ON, false)
-    }
-
-    fun setIsDohOn(isOn: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_DOH_ON, isOn)
-        }
-    }
-
-    fun saveSelectedDnsProvider(providerName: String) {
-        sharedPreferences.edit {
-            putString(SELECTED_DNS_PROVIDER, providerName)
-        }
-    }
-
-    fun getSelectedDnsProvider(): String? {
-        return sharedPreferences.getString(SELECTED_DNS_PROVIDER, null)
-    }
-
-    fun saveCustomDnsUrl(url: String) {
-        sharedPreferences.edit {
-            putString(CUSTOM_DNS_URL, url)
-        }
-    }
-
-    fun getCustomDnsUrl(): String {
-        return sharedPreferences.getString(CUSTOM_DNS_URL, "") ?: ""
-    }
-
-    fun getIsUseLegacyM3u8Detection(): Boolean {
-        return sharedPreferences.getBoolean(IS_USE_LEGACY_M3U8_DETECTION, false)
-    }
-
-    fun setIsUseLegacyM3u8Detection(isUse: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(IS_USE_LEGACY_M3U8_DETECTION, isUse)
-        }
-    }
-
-    // In SharedPrefHelper.kt
-    fun getIsDrmEnabled(): Boolean {
-        return sharedPreferences.getBoolean(IS_DRM_ENABLED, false)
-    }
-
-    fun setIsDrmEnabled(isEnabled: Boolean) {
-        sharedPreferences.edit { putBoolean(IS_DRM_ENABLED, isEnabled) }
-    }
-
-    fun getSavedBrowserSessionTabs(): List<BrowserSessionTab> {
-        val raw = sharedPreferences.getString(BROWSER_SESSION_TABS, null) ?: return emptyList()
-        return runCatching {
-            val type = object : TypeToken<List<BrowserSessionTab>>() {}.type
-            gson.fromJson<List<BrowserSessionTab>>(raw, type).orEmpty()
-        }.getOrDefault(emptyList())
-    }
-
-    fun saveBrowserSessionTabs(tabs: List<BrowserSessionTab>, currentIndex: Int) {
-        sharedPreferences.edit {
-            putString(BROWSER_SESSION_TABS, gson.toJson(tabs))
-            putInt(BROWSER_SESSION_CURRENT_INDEX, currentIndex)
-        }
-    }
-
-    fun restoreBrowserSessionCurrentIndex(): Int {
-        return sharedPreferences.getInt(BROWSER_SESSION_CURRENT_INDEX, 0)
-            .coerceAtLeast(0)
-    }
-
-    fun saveVideoDetectionButtonPosition(xRatio: Float, yRatio: Float) {
-        sharedPreferences.edit {
-            putFloat(VIDEO_DETECTION_BUTTON_X_RATIO, xRatio.coerceIn(0f, 1f))
-            putFloat(VIDEO_DETECTION_BUTTON_Y_RATIO, yRatio.coerceIn(0f, 1f))
-        }
-    }
-
-    fun getVideoDetectionButtonPosition(): Pair<Float, Float>? {
-        if (!sharedPreferences.contains(VIDEO_DETECTION_BUTTON_X_RATIO) ||
-            !sharedPreferences.contains(VIDEO_DETECTION_BUTTON_Y_RATIO)
-        ) {
-            return null
-        }
-
-        return sharedPreferences.getFloat(VIDEO_DETECTION_BUTTON_X_RATIO, 1f).coerceIn(0f, 1f) to
-            sharedPreferences.getFloat(VIDEO_DETECTION_BUTTON_Y_RATIO, 1f).coerceIn(0f, 1f)
-    }
-
-    fun setSearchEngine(engine: SearchEngine) {
-        sharedPreferences.edit {
-            putString(SEARCH_ENGINE, engine.prefValue)
-        }
-    }
-
-    fun getSearchEngine(): SearchEngine {
-        val stored = sharedPreferences.getString(SEARCH_ENGINE, DEFAULT_SEARCH_ENGINE.prefValue)
-        return SearchEngine.entries.firstOrNull { it.prefValue == stored } ?: DEFAULT_SEARCH_ENGINE
-    }
-
-    fun getSearchUrlPattern(): String {
-        return UrlInputNormalizer.searchUrlPatternForEngine(getSearchEngine().prefValue)
-    }
-
-    fun setDownloadFilenameTemplate(template: String) {
-        sharedPreferences.edit {
-            putString(
-                DOWNLOAD_FILENAME_TEMPLATE,
-                template.ifBlank { DownloadFilenameTemplate.DEFAULT_TEMPLATE }
-            )
-        }
-    }
-
-    fun getDownloadFilenameTemplate(): String {
-        return sharedPreferences.getString(
-            DOWNLOAD_FILENAME_TEMPLATE,
-            DownloadFilenameTemplate.DEFAULT_TEMPLATE
-        )?.ifBlank { DownloadFilenameTemplate.DEFAULT_TEMPLATE }
-            ?: DownloadFilenameTemplate.DEFAULT_TEMPLATE
-    }
-
-    fun hasMigratedHomeDefaultSites(): Boolean {
-        return sharedPreferences.getBoolean(HOME_DEFAULT_SITES_MIGRATED, false)
-    }
-
-    fun setHasMigratedHomeDefaultSites(hasMigrated: Boolean) {
-        sharedPreferences.edit {
-            putBoolean(HOME_DEFAULT_SITES_MIGRATED, hasMigrated)
-        }
-    }
-
+    private val sharedPreferences = context.getSharedPreferences(PREF_KEY, Context.MODE_PRIVATE)
+    internal val browser = BrowserPreferences(sharedPreferences, gson)
+    internal val detection = DetectionPreferences(sharedPreferences)
+    internal val network = NetworkPreferences(sharedPreferences, gson)
+    internal val appearance = AppearancePreferences(sharedPreferences, context, appUtil)
+    internal val download = DownloadPreferences(sharedPreferences)
+
+    fun saveIsDesktop(isDesktop: Boolean) = browser.saveIsDesktop(isDesktop)
+    fun getIsDesktop(): Boolean = browser.getIsDesktop()
+    fun saveIsAutoTranslatePages(isAutoTranslate: Boolean) =
+        browser.saveIsAutoTranslatePages(isAutoTranslate)
+    fun isAutoTranslatePages(): Boolean = browser.isAutoTranslatePages()
+    fun setIsAdBlockingEnabled(isEnabled: Boolean) = browser.setIsAdBlockingEnabled(isEnabled)
+    fun isAdBlockingEnabled(): Boolean = browser.isAdBlockingEnabled()
+    fun getIsDrmEnabled(): Boolean = browser.getIsDrmEnabled()
+    fun setIsDrmEnabled(isEnabled: Boolean) = browser.setIsDrmEnabled(isEnabled)
+    fun getSavedBrowserSessionTabs(): List<BrowserSessionTab> = browser.getSavedBrowserSessionTabs()
+    fun saveBrowserSessionTabs(tabs: List<BrowserSessionTab>, currentIndex: Int) =
+        browser.saveBrowserSessionTabs(tabs, currentIndex)
+    fun restoreBrowserSessionCurrentIndex(): Int = browser.restoreBrowserSessionCurrentIndex()
+    fun setSearchEngine(engine: SearchEngine) = browser.setSearchEngine(engine)
+    fun getSearchEngine(): SearchEngine = browser.getSearchEngine()
+    fun getSearchUrlPattern(): String = browser.getSearchUrlPattern()
+    fun hasMigratedHomeDefaultSites(): Boolean = browser.hasMigratedHomeDefaultSites()
+    fun setHasMigratedHomeDefaultSites(hasMigrated: Boolean) =
+        browser.setHasMigratedHomeDefaultSites(hasMigrated)
+
+    fun saveIsFindByUrl(isFind: Boolean) = detection.saveIsFindByUrl(isFind)
+    fun isFindVideoByUrl(): Boolean = detection.isFindVideoByUrl()
+    fun saveIsFilterShortVideos(isFilter: Boolean) = detection.saveIsFilterShortVideos(isFilter)
+    fun isFilterShortVideos(): Boolean = detection.isFilterShortVideos()
+    fun saveShortVideoFilterDurationSeconds(seconds: Int) =
+        detection.saveShortVideoFilterDurationSeconds(seconds)
+    fun getShortVideoFilterDurationSeconds(): Int = detection.getShortVideoFilterDurationSeconds()
+    fun saveIsCheck(isCheck: Boolean) = detection.saveIsCheck(isCheck)
+    fun isCheckEveryRequestOnVideo(): Boolean = detection.isCheckEveryRequestOnVideo()
+    fun isShowVideoAlert(): Boolean = detection.isShowVideoAlert()
+    fun setIsShowVideoAlert(isShow: Boolean) = detection.setIsShowVideoAlert(isShow)
+    fun isShowActionButton(): Boolean = detection.isShowActionButton()
+    fun setIsShowActionButton(isShow: Boolean) = detection.setIsShowActionButton(isShow)
+    fun getVideoDetectionThreshold(): Int = detection.getVideoDetectionThreshold()
+    fun setVideoDetectionThreshold(count: Int) = detection.setVideoDetectionThreshold(count)
+    fun getIsCheckEveryOnM3u8(): Boolean = detection.getIsCheckEveryOnM3u8()
+    fun saveIsCheckEveryOnM3u8(isCheck: Boolean) = detection.saveIsCheckEveryOnM3u8(isCheck)
+    fun getIsCheckOnAudio(): Boolean = detection.getIsCheckOnAudio()
+    fun saveIsCheckOnAudio(isCheck: Boolean) = detection.saveIsCheckOnAudio(isCheck)
+    fun getIsForceStreamDetection(): Boolean = detection.getIsForceStreamDetection()
+    fun setIsForceStreamDetection(isForce: Boolean) = detection.setIsForceStreamDetection(isForce)
+    fun getIsUseLegacyM3u8Detection(): Boolean = detection.getIsUseLegacyM3u8Detection()
+    fun setIsUseLegacyM3u8Detection(isUse: Boolean) = detection.setIsUseLegacyM3u8Detection(isUse)
+    fun saveVideoDetectionButtonPosition(xRatio: Float, yRatio: Float) =
+        detection.saveVideoDetectionButtonPosition(xRatio, yRatio)
+    fun getVideoDetectionButtonPosition(): Pair<Float, Float>? = detection.getVideoDetectionButtonPosition()
+
+    fun getIsProxyOn(): Boolean = network.getIsProxyOn()
+    fun setIsProxyOn(isTurnedOn: Boolean) = network.setIsProxyOn(isTurnedOn)
+    fun getUserProxyChain(): Array<Proxy> = network.getUserProxyChain()
+    fun saveUserProxyChain(proxies: Array<Proxy>) = network.saveUserProxyChain(proxies)
+    fun setGeneratedCreds(creds: GeneratedProxyCreds) = network.setGeneratedCreds(creds)
+    fun getGeneratedCreds(): GeneratedProxyCreds = network.getGeneratedCreds()
+    fun getIsDohOn(): Boolean = network.getIsDohOn()
+    fun setIsDohOn(isOn: Boolean) = network.setIsDohOn(isOn)
+    fun saveSelectedDnsProvider(providerName: String) = network.saveSelectedDnsProvider(providerName)
+    fun getSelectedDnsProvider(): String? = network.getSelectedDnsProvider()
+    fun saveCustomDnsUrl(url: String) = network.saveCustomDnsUrl(url)
+    fun getCustomDnsUrl(): String = network.getCustomDnsUrl()
+
+    fun getIsFirstStart(): Boolean = appearance.getIsFirstStart()
+    fun setIsFirstStart(isFirstStart: Boolean) = appearance.setIsFirstStart(isFirstStart)
+    fun isDarkMode(): Boolean = appearance.isDarkMode()
+    fun isAutoTheme(): Boolean = appearance.isAutoTheme()
+    fun setIsAutoTheme(isAuto: Boolean) = appearance.setIsAutoTheme(isAuto)
+    fun setIsDarkMode(isDarkMode: Boolean) = appearance.setIsDarkMode(isDarkMode)
+    fun getIsAutoPipEnabled(): Boolean = appearance.getIsAutoPipEnabled()
+    fun setIsAutoPipEnabled(enabled: Boolean) = appearance.setIsAutoPipEnabled(enabled)
+    fun getIsLockPortrait(): Boolean = appearance.getIsLockPortrait()
+    fun setIsLockPortrait(isLock: Boolean) = appearance.setIsLockPortrait(isLock)
+
+    override fun readStorage(): StorageSelection = download.readStorage()
+    override fun writeStorage(selection: StorageSelection) = download.writeStorage(selection)
+    fun getIsExternalUse(): Boolean = download.getIsExternalUse()
+    fun setIsExternalUse(isExternalUse: Boolean) = download.setIsExternalUse(isExternalUse)
+    fun getIsAppDirUse(): Boolean = download.getIsAppDirUse()
+    fun setIsAppDirUse(isAppDirUse: Boolean) = download.setIsAppDirUse(isAppDirUse)
+    fun getRegularDownloaderThreadCount(): Int = download.getRegularDownloaderThreadCount()
+    fun setRegularDownloaderThreadCount(count: Int) = download.setRegularDownloaderThreadCount(count)
+    fun getM3u8DownloaderThreadCount(): Int = download.getM3u8DownloaderThreadCount()
+    fun setM3u8DownloaderThreadCount(count: Int) = download.setM3u8DownloaderThreadCount(count)
+    fun getMaxConcurrentDownloads(): Int = download.getMaxConcurrentDownloads()
+    fun setMaxConcurrentDownloads(count: Int) = download.setMaxConcurrentDownloads(count)
+    fun getIsForceStreamDownload(): Boolean = download.getIsForceStreamDownload()
+    fun setIsForceStreamDownload(isForce: Boolean) = download.setIsForceStreamDownload(isForce)
+    fun getIsProcessDownloadFfmpeg(): Boolean = download.getIsProcessDownloadFfmpeg()
+    fun setIsProcessDownloadFfmpeg(isProcessFfmpeg: Boolean) =
+        download.setIsProcessDownloadFfmpeg(isProcessFfmpeg)
+    fun getIsProcessOnlyLiveDownloadFfmpeg(): Boolean = download.getIsProcessOnlyLiveDownloadFfmpeg()
+    fun setIsProcessOnlyLiveDownloadFfmpeg(isProcessFfmpeg: Boolean) =
+        download.setIsProcessOnlyLiveDownloadFfmpeg(isProcessFfmpeg)
+    fun setIsInterruptInterceptedResources(isTurnedOn: Boolean) =
+        download.setIsInterruptInterceptedResources(isTurnedOn)
+    fun getIsInterruptInterceptedResources(): Boolean = download.getIsInterruptInterceptedResources()
+    fun setDownloadFilenameTemplate(template: String) = download.setDownloadFilenameTemplate(template)
+    fun getDownloadFilenameTemplate(): String = download.getDownloadFilenameTemplate()
 }
