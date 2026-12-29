@@ -2,9 +2,8 @@ package com.myAllVideoBrowser.util.downloaders
 
 import androidx.core.content.FileProvider
 import com.myAllVideoBrowser.DLApplication
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -25,6 +24,16 @@ class DownloadTaskLogger @Inject constructor(
         private val sensitiveQueryRegex = Regex(
             "(?i)([?&](token|access_token|refresh_token|auth|authorization|signature|sig|key|password|pass|session|cookie)=)[^&\\s]+"
         )
+
+        private val remoteRequest = Regex("""(?i)https?://\S+|[?&][^\s=&?#]+=\S*""")
+
+        /** Persisted logs may be shared. Drop even unknown signature keys and URL paths. */
+        internal fun redactForLog(input: String): String = redact(input).replace(remoteRequest, "<redacted>")
+
+        internal fun errorSummary(error: Throwable): String {
+            val type = DiagnosticLogRedaction.errorType(error)
+            return if (error is DownloadHttpException) "$type http=${error.code}" else type
+        }
 
         fun redact(input: String): String {
             return input
@@ -74,8 +83,8 @@ class DownloadTaskLogger @Inject constructor(
         rotateIfNeeded(file)
 
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
-        val stack = throwable?.let { "\n${stackTraceToString(it)}" }.orEmpty()
-        val line = redact("$timestamp $level $message$stack")
+        val failure = throwable?.let { " error=${errorSummary(it)}" }.orEmpty()
+        val line = redactForLog("$timestamp $level $message$failure")
         file.appendText("$line\n", Charsets.UTF_8)
     }
 
@@ -84,11 +93,5 @@ class DownloadTaskLogger @Inject constructor(
             file.writeText(file.readLines(Charsets.UTF_8).takeLast(120).joinToString("\n"), Charsets.UTF_8)
             file.appendText("\n--- log truncated ---\n", Charsets.UTF_8)
         }
-    }
-
-    private fun stackTraceToString(throwable: Throwable): String {
-        val writer = StringWriter()
-        throwable.printStackTrace(PrintWriter(writer))
-        return writer.toString()
     }
 }

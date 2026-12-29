@@ -3,8 +3,14 @@ package com.myAllVideoBrowser.util.downloaders.super_x_downloader
 import android.app.Application
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.control.FileBasedDownloadController
+import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.HlsDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.HlsLiveDownloader
+import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdLiveDownloader
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -17,10 +23,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
-import java.io.IOException
-import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -131,6 +133,44 @@ class LiveDownloadInterruptionTest {
 
         assertEquals(0, mergeCount.get())
         assertArrayEquals(previousOutput, finalOutput.readBytes())
+    }
+
+    @Test
+    fun pausedHlsVodDoesNotStartFetchingThePlaylist() = runBlocking {
+        val attempts = AtomicInteger()
+        val downloader = HlsDownloader(
+            client, { _, _ -> attempts.incrementAndGet(); null to null }, { _, _ -> }, 1, null
+        )
+        controller.requestPause()
+        expectCancellation {
+            downloader.download(task(), emptyMap(), downloadDirectory, controller) { }
+        }
+        assertEquals(0, attempts.get())
+        assertEquals(FileBasedDownloadController.InterruptionReason.PAUSE, controller.interruptionReason())
+    }
+
+    @Test
+    fun canceledMpdVodDoesNotStartFetchingTheManifest() = runBlocking {
+        val attempts = AtomicInteger()
+        val downloader = MpdDownloader(
+            client, { _, _ -> attempts.incrementAndGet(); null to null }, { _, _ -> }, 1, null
+        )
+        controller.requestCancel()
+        expectCancellation {
+            downloader.download(task(), emptyMap(), downloadDirectory, controller) { }
+        }
+        assertEquals(0, attempts.get())
+        assertEquals(FileBasedDownloadController.InterruptionReason.CANCEL, controller.interruptionReason())
+    }
+
+    @Test
+    fun cancellationDuringMpdParsingWinsOverMissingRepresentations() = runBlocking {
+        val downloader = MpdDownloader(
+            client, { _, _ -> controller.requestCancel(); null to null }, { _, _ -> }, 1, null
+        )
+        expectCancellation {
+            downloader.download(task(), emptyMap(), downloadDirectory, controller) { }
+        }
     }
 
     private fun task(): VideoTaskItem = VideoTaskItem("https://example.com/live/manifest")

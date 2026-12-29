@@ -6,6 +6,8 @@ import com.myAllVideoBrowser.data.repository.DownloadTransition
 import com.myAllVideoBrowser.data.repository.ProgressRepository
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 internal fun Int.accepted(): Boolean {
     check(this in 0..1) { "Download mutation affected $this rows" }
@@ -105,25 +107,37 @@ internal class DownloadExecutionWriter(
 
 /** The queue flushes callbacks before changing the state that makes further writes illegal. */
 internal class DownloadExecutionWriters {
-    private val active = mutableMapOf<String, DownloadExecutionWriter>()
-
-    @Synchronized
-    fun attach(writer: DownloadExecutionWriter) {
-        val previous = active.put(writer.id, writer)
-        previous?.close()
+    private class Owner(val writer: DownloadExecutionWriter) {
+        val released = CompletableDeferred<Unit>()
     }
 
+    private val active = mutableMapOf<String, Owner>()
+
+    /** Null means acquired. Contenders wait outside both locks until actual engine shutdown. */
     @Synchronized
+    fun attach(writer: DownloadExecutionWriter): Deferred<Unit>? {
+        val previous = active[writer.id]
+        if (previous != null) return previous.released
+        active[writer.id] = Owner(writer)
+        return null
+    }
+
     fun detach(writer: DownloadExecutionWriter) {
-        if (active[writer.id] === writer) active.remove(writer.id)
-        writer.close()
+        try {
+            writer.close()
+        } finally {
+            val owner = synchronized(this) {
+                if (active[writer.id]?.writer === writer) active.remove(writer.id) else null
+            }
+            owner?.released?.complete(Unit)
+        }
     }
 
     @Synchronized
-    fun owns(task: ProgressInfo): Boolean = active[task.id]?.token == task.executionToken
+    fun owns(task: ProgressInfo): Boolean = active[task.id]?.writer?.token == task.executionToken
 
     @Synchronized
     fun checkpoint(task: ProgressInfo) {
-        active[task.id]?.takeIf { it.token == task.executionToken }?.flush()
+        active[task.id]?.writer?.takeIf { it.token == task.executionToken }?.flush()
     }
 }

@@ -6,18 +6,12 @@ import com.antonkarpenko.ffmpegkit.ReturnCode
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.MediaCodecClassifier
-import com.myAllVideoBrowser.util.downloaders.custom_downloader.CustomFileDownloader
-import com.myAllVideoBrowser.util.downloaders.custom_downloader.DownloadListener
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.Progress
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.SegmentDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.control.FileBasedDownloadController
 import com.myAllVideoBrowser.util.hls_parser.MpdPlaylistParser
-import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
 import java.net.URL
@@ -25,9 +19,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
 
 /**
  * Download strategy for MPD (MPEG-DASH) manifests.
@@ -63,7 +59,9 @@ class MpdDownloader(
         onProgress: (progress: Progress) -> Unit
     ): File {
         return withContext(Dispatchers.IO) {
+            if (controller.isInterrupted()) throw CancellationException("Download interrupted.")
             val (videoRep, audioRep) = getMpdRepresentations(task.url, headers)
+            if (controller.isInterrupted()) throw CancellationException("Download interrupted.")
 
             if (videoRep?.isDrmProtected == true || audioRep?.isDrmProtected == true) {
                 AppLogger.e("MPD: Content is DRM-protected. Download is not permitted.")
@@ -289,65 +287,34 @@ class MpdDownloader(
         controller: FileBasedDownloadController,
         onProgress: (progress: Progress) -> Unit
     ): File = coroutineScope {
-        val videoTempFile = downloadDir.resolve("video_stream.mp4")
-        val audioTempFile = downloadDir.resolve("audio_stream.mp4")
         val finalFile = downloadDir.resolve("merged_output.mp4")
-
-        val jobs = mutableListOf<Deferred<*>>()
-
-        // Launch video download if it exists
-        videoRep?.baseUrls?.takeIf { it.isNotEmpty() }?.let { urls ->
-            val job = async {
-                downloadFileWithCustomDownloader(
-                    urls,
-                    videoTempFile,
-                    headers,
-                    task.url,
-                    controller
-                ) { downloaded, total ->
-                    launch {
-                        progressMutex.withLock {
-                            videoProgress = Progress(downloaded, total)
-                            onProgress(
-                                Progress(
-                                    videoProgress.currentBytes + audioProgress.currentBytes,
-                                    videoProgress.totalBytes + audioProgress.totalBytes
-                                )
-                            )
+        fun stream(track: DashBaseUrlTrack, url: String): Deferred<File> = async {
+            downloadBaseUrlStream(
+                httpClient, threadCount, url, downloadDir, track, headers, task.url, controller
+            ) { downloaded, total ->
+                launch {
+                    progressMutex.withLock {
+                        val sample = Progress(downloaded, total)
+                        when (track) {
+                            DashBaseUrlTrack.VIDEO -> videoProgress = sample
+                            DashBaseUrlTrack.AUDIO -> audioProgress = sample
                         }
+                        onProgress(
+                            Progress(
+                                videoProgress.currentBytes + audioProgress.currentBytes,
+                                videoProgress.totalBytes + audioProgress.totalBytes
+                            )
+                        )
                     }
                 }
             }
-            jobs.add(job)
         }
 
-        // Launch audio download if it exists
-        audioRep?.baseUrls?.takeIf { it.isNotEmpty() }?.let { urls ->
-            val job = async {
-                downloadFileWithCustomDownloader(
-                    urls,
-                    audioTempFile,
-                    headers,
-                    task.url,
-                    controller
-                ) { downloaded, total ->
-                    launch {
-                        progressMutex.withLock {
-                            audioProgress = Progress(downloaded, total)
-                            onProgress(
-                                Progress(
-                                    videoProgress.currentBytes + audioProgress.currentBytes,
-                                    videoProgress.totalBytes + audioProgress.totalBytes
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-            jobs.add(job)
-        }
-
-        jobs.awaitAll()
+        // Start both tracks before awaiting either. Only merge outputs produced by this run.
+        val video = videoRep?.baseUrls?.firstOrNull()?.let { stream(DashBaseUrlTrack.VIDEO, it) }
+        val audio = audioRep?.baseUrls?.firstOrNull()?.let { stream(DashBaseUrlTrack.AUDIO, it) }
+        val videoTempFile = video?.await()
+        val audioTempFile = audio?.await()
         if (controller.isInterrupted()) throw CancellationException("Download interrupted.")
 
         AppLogger.d("MPD (BaseURL): All stream downloads complete. Merging...")
@@ -357,17 +324,17 @@ class MpdDownloader(
         onMergeProgress(
             Progress(
                 0,
-                videoTempFile.length() + audioTempFile.length()
+                (videoTempFile?.length() ?: 0L) + (audioTempFile?.length() ?: 0L)
             ),
             task.apply {
                 this.lineInfo = "Merging... 0%"
                 this.taskState = VideoTaskState.PREPARE
             }
         )
-        val totalBytesDownloaded = videoProgress.totalBytes + audioProgress.totalBytes;
+        val totalBytesDownloaded = (videoTempFile?.length() ?: 0L) + (audioTempFile?.length() ?: 0L)
         val mergeSession = mergeBaseUrlStreams(
             videoTempFile,
-            audioTempFile.takeIf { it.exists() },
+            audioTempFile,
             finalFile.absolutePath,
             totalDurationSeconds = totalDurationSeconds,
             onMergeProgress = { percentage ->
@@ -388,70 +355,8 @@ class MpdDownloader(
         if (!finalFile.isFile || finalFile.length() <= 0L) {
             throw IOException("FFmpeg reported success but produced no MPD BaseURL output.")
         }
-        videoTempFile.delete()
-        audioTempFile.delete()
+        // Publication owns cleanup. A failed merge or publish must leave the tracks resumable.
         finalFile
-    }
-
-    /**
-     * Wraps the legacy CustomFileDownloader in a pausable/cancellable coroutine.
-     */
-    private suspend fun downloadFileWithCustomDownloader(
-        urls: List<String>,
-        outputFile: File,
-        headers: Map<String, String>,
-        credentialOriginUrl: String,
-        controller: FileBasedDownloadController,
-        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
-    ) = suspendCancellableCoroutine { continuation ->
-        val listener = object : DownloadListener {
-            override fun onSuccess() {
-                if (continuation.isActive) continuation.resume(Unit)
-            }
-
-            override fun onFailure(e: Throwable) {
-                if (continuation.isActive) continuation.resumeWithException(e)
-            }
-
-            override fun onProgressUpdate(downloadedBytes: Long, totalBytes: Long) {
-                onProgress(downloadedBytes, totalBytes)
-            }
-
-            override fun onChunkProgressUpdate(
-                downloadedBytes: Long,
-                allBytesChunk: Long,
-                chunkIndex: Int
-            ) {
-            }
-
-            override fun onChunkFailure(e: Throwable, index: CustomFileDownloader.Chunk) {}
-        }
-
-        val downloader = CustomFileDownloader(
-            URL(urls.first()),
-            outputFile,
-            threadCount,
-            headers,
-            httpClient,
-            listener,
-            false,
-            credentialOriginUrl
-        )
-        downloader.download()
-
-        continuation.invokeOnCancellation {
-            CustomFileDownloader.pause(outputFile)
-        }
-
-        CoroutineScope(continuation.context).launch {
-            while (isActive) { // Check `isActive` of this new scope
-                if (controller.isInterrupted()) {
-                    CustomFileDownloader.pause(outputFile)
-                    break
-                }
-                delay(500)
-            }
-        }
     }
 
     private fun mergeMpdSegments(

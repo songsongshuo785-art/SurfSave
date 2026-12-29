@@ -49,7 +49,9 @@ class HlsDownloader(
             val hlsSegmentsCompleted = AtomicInteger(0)
 
             // 1. Get the list of media segments by calling the provided function
+            if (controller.isInterrupted()) throw CancellationException("Download interrupted.")
             val (videoSegments, audioSegments) = getMediaSegments(task.url, headers)
+            if (controller.isInterrupted()) throw CancellationException("Download interrupted.")
 
             if (videoSegments.isNullOrEmpty() && audioSegments.isNullOrEmpty()) {
                 throw IOException("No media segments found in HLS playlist for the selected format.")

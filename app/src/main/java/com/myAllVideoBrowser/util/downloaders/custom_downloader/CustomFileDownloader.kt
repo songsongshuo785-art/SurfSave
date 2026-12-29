@@ -1,32 +1,35 @@
 package com.myAllVideoBrowser.util.downloaders.custom_downloader
 
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.downloaders.DownloadHttpException
 import com.myAllVideoBrowser.util.downloaders.DownloadRetryPolicy
+import com.myAllVideoBrowser.util.downloaders.DownloadTaskLogger
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.ScopedHttpRequestExecutor
-import okhttp3.Headers.Companion.toHeaders
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import java.io.File
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.Date
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.random.Random
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
+import kotlin.random.Random
+import okhttp3.Call
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 interface DownloadListener {
     fun onSuccess()
@@ -42,7 +45,6 @@ interface DownloadListener {
 
 class CustomFileDownloader(
     private val url: URL,
-    // File is always must be placed in folder with file name without extension
     private val file: File,
     private val threadCount: Int,
     private val headers: Map<String, String>,
@@ -51,6 +53,7 @@ class CustomFileDownloader(
     private val isForceStreamDownloadMode: Boolean,
     private val credentialOriginUrl: String? = null,
     private val controlsPrepared: Boolean = false,
+    private val dashLegacyFile: File? = null,
 ) {
     private val executorService: ExecutorService = Executors.newFixedThreadPool(threadCount)
     private val isPaused = AtomicBoolean(false)
@@ -169,7 +172,8 @@ class CustomFileDownloader(
         } catch (e: Throwable) {
             unwrapExecutionException(e)
         } finally {
-            executorService.shutdownNow()
+            stopChunkExecutor()
+            awaitChunkShutdown()
         }
         if (isSystemInterrupted.get()) {
             failure = DownloadControlException(SYSTEM_INTERRUPTED_ACTION)
@@ -185,19 +189,47 @@ class CustomFileDownloader(
     fun interruptForSystemStop() {
         isSystemInterrupted.set(true)
         activeCalls.forEach(Call::cancel)
-        executorService.shutdownNow()
+        stopChunkExecutor()
+    }
+
+    // When a layout made with more threads is resumed, a range can be queued while this
+    // execution waits in Future.get(). shutdownNow removes it but does not cancel its Future.
+    private fun stopChunkExecutor() {
+        executorService.shutdownNow().forEach { queued ->
+            (queued as? Future<*>)?.cancel(false)
+        }
+    }
+
+    /** A canceled Future need not have returned from its final write or progress callback. */
+    private fun awaitChunkShutdown() {
+        var interrupted = false
+        while (!executorService.isTerminated) {
+            try {
+                executorService.awaitTermination(1, TimeUnit.SECONDS)
+            } catch (stop: InterruptedException) {
+                interrupted = true
+                // shutdownNow() already interrupted the engine. Only unblock outstanding I/O.
+                isSystemInterrupted.set(true)
+                activeCalls.forEach(Call::cancel)
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     private fun downloadInternal() {
         if (!controlsPrepared) resetControls(file)
+        throwIfControlRequested()
         val resourceIdentity = inspectResource()
+        throwIfControlRequested()
         activeResourceIdentity = resourceIdentity
         val contentSize = resourceIdentity.totalLength
         totalBytesAll.set(contentSize)
 
+        val supportsRange = contentSize > 0L && isUrlSupportingBytesRangeHeader(contentSize)
+        throwIfControlRequested()
+        prepareDashRanges(resourceIdentity, supportsRange)
         RandomAccessFile(file, "rw").use { randomAccessFile ->
             val fileChannel = randomAccessFile.channel
-            val supportsRange = contentSize > 0L && isUrlSupportingBytesRangeHeader(contentSize)
             val useRegularStream =
                 !supportsRange || (threadCount == 1 && isForceStreamDownloadMode)
 
@@ -239,7 +271,7 @@ class CustomFileDownloader(
 
         val chunkFutureMap = mutableMapOf<Chunk, Future<*>>()
         AppLogger.d(
-            "Start Downloading: file: $file chunks: ${ranges.size} concurrency: $threadCount ranges: $ranges"
+            "Start downloading chunks: ${ranges.size} concurrency: $threadCount ranges: $ranges"
         )
         ranges.forEachIndexed { index, range ->
             val chunk = Chunk(index, range, range.last - range.first + 1)
@@ -294,6 +326,7 @@ class CustomFileDownloader(
                 throw IOException("Unexpected partial response for single-stream download")
             }
 
+            validateDashResponse(res)
             val contentLength = res.body.contentLength()
             if (contentLength == -1L) {
                 AppLogger.w("Content length is unknown for single-threaded download.")
@@ -336,15 +369,16 @@ class CustomFileDownloader(
 
     private fun deliverSuccess() {
         if (!isTerminalCallbackDelivered.compareAndSet(false, true)) return
-        AppLogger.d("DOWNLOAD SUCCESS: $file")
+        AppLogger.d("File download succeeded")
         listener?.onSuccess()
     }
 
     private fun deliverFailure(e: Throwable) {
         if (!isTerminalCallbackDelivered.compareAndSet(false, true)) return
-        AppLogger.e("Task Download Failed $e")
+        AppLogger.e("Download failed error=${e.javaClass.simpleName}")
 
-        if (e.message == CANCELED_ACTION) {
+        // Worker-owned directories must only be cleared after checking their execution token.
+        if (!controlsPrepared && e.message == CANCELED_ACTION) {
             val downloadDir = file.parentFile
             if (downloadDir?.exists() == true && downloadDir.isDirectory) {
                 downloadDir.deleteRecursively()
@@ -356,9 +390,10 @@ class CustomFileDownloader(
     private fun onProgressUpdate(downloadedBytes: Long, totalBytes: Long) {
         val time = Date().time
         if (time - lastProgressUpdate.get() >= callBackIntervalMin) {
-            isPaused.set(Helper.isPaused(file))
-            isCanceled.set(Helper.isCanceled(file))
-            isSaved.set(Helper.isSave(file))
+            val control = dashLegacyFile ?: file
+            isPaused.set(Helper.isPaused(control))
+            isCanceled.set(Helper.isCanceled(control))
+            isSaved.set(Helper.isSave(control))
 
             lastProgressUpdate.set(time)
             listener?.onProgressUpdate(downloadedBytes, totalBytes)
@@ -374,7 +409,7 @@ class CustomFileDownloader(
     }
 
     private fun onChunkFailure(e: Throwable, index: Chunk) {
-        AppLogger.e("Chunk $index Download Failed: ${e.message}", e)
+        AppLogger.e("Chunk ${index.chunkIndex} failed error=${DownloadTaskLogger.errorSummary(e)}")
         listener?.onChunkFailure(e, index)
     }
 
@@ -382,17 +417,19 @@ class CustomFileDownloader(
         var attempt = 0
         while (true) {
             try {
+                throwIfControlRequested()
                 downloadChunkOnce(range, fileChannel, chunkIndex)
                 return
             } catch (e: Throwable) {
                 if (e is DownloadControlException) throw e
+                throwIfControlRequested()
                 if (attempt >= MAX_CHUNK_RETRIES || !DownloadRetryPolicy.isTransient(e)) throw e
                 attempt += 1
                 val baseDelay = 1_000L shl (attempt - 1)
                 val jitter = (baseDelay * 0.2).toLong()
                 val sleepMs = (baseDelay + Random.nextLong(-jitter, jitter + 1)).coerceAtLeast(0L)
                 AppLogger.d(
-                    "CHUNK $chunkIndex retry $attempt/$MAX_CHUNK_RETRIES after ${sleepMs}ms: ${e.message}"
+                    "CHUNK $chunkIndex retry $attempt/$MAX_CHUNK_RETRIES after ${sleepMs}ms error=${e.javaClass.simpleName}"
                 )
                 Thread.sleep(sleepMs)
                 throwIfControlRequested()
@@ -438,6 +475,7 @@ class CustomFileDownloader(
         val req = getOkRequestRange(requestedStart, requestedEnd)
 
         execute(req) { res ->
+            validateDashResponse(res)
             validateRangeResponse(
                 response = res,
                 requestedStart = requestedStart,
@@ -548,9 +586,10 @@ class CustomFileDownloader(
     }
 
     private fun throwIfControlRequested() {
-        val saved = Helper.isSave(file)
-        val paused = Helper.isPaused(file)
-        val canceled = Helper.isCanceled(file)
+        val control = dashLegacyFile ?: file
+        val saved = Helper.isSave(control)
+        val paused = Helper.isPaused(control)
+        val canceled = Helper.isCanceled(control)
 
         isSaved.set(saved)
         isPaused.set(paused)
@@ -570,6 +609,7 @@ class CustomFileDownloader(
         try {
             execute(req) { res ->
                 if (res.code != 206) return false
+                validateDashResponse(res)
                 val contentRange = parseContentRange(res.header("Content-Range")) ?: return false
                 val responseLength = res.body.contentLength()
                 return contentRange.start == 0L &&
@@ -577,9 +617,24 @@ class CustomFileDownloader(
                     contentRange.total == contentSize &&
                     (responseLength == -1L || responseLength == 1L)
             }
-        } catch (e: Throwable) {
+        } catch (changed: ChangedDashResource) {
+            throw changed
+        } catch (network: IOException) {
+            throwIfControlRequested()
             return false
         }
+    }
+
+    private class ChangedDashResource : IOException("DASH resource validator changed during download")
+
+    private fun validateDashResponse(response: Response) {
+        if (dashLegacyFile == null) return
+        val tag = response.header("ETag")
+        val modified = response.header("Last-Modified")
+        val initial = activeResourceIdentity
+        if ((tag != null && initial.etag != null && initial.etag != tag) ||
+            (modified != null && initial.lastModified != null && initial.lastModified != modified)
+        ) throw ChangedDashResource()
     }
 
     private fun getOkRequest(): Request {
@@ -599,7 +654,12 @@ class CustomFileDownloader(
 
         return Request.Builder().url(url).headers(headers.toHeaders()).header("Range", range).apply {
             if (::activeResourceIdentity.isInitialized) {
-                activeResourceIdentity.validator?.let { header("If-Range", it) }
+                val identity = activeResourceIdentity
+                if (dashLegacyFile == null || DashRangeResume.hasValidator(identity.etag, identity.lastModified)) {
+                    identity.validator?.let { header("If-Range", it) }
+                } else {
+                    removeHeader("If-Range")
+                }
             }
         }.build()
     }
@@ -621,6 +681,38 @@ class CustomFileDownloader(
         }
     }
 
+    /** Called before opening or resizing the new media, so saved offsets cannot validate against
+     * a newly preallocated file. Ordinary HTTP downloads keep their existing directory and policy. */
+    private fun prepareDashRanges(identity: ResourceIdentity, supportsRange: Boolean) {
+        val legacy = dashLegacyFile ?: return
+        val destination = requireNotNull(file.parentFile)
+        val directory = requireNotNull(legacy.parentFile)
+        require(controlsPrepared && destination.parentFile == directory && file.name == legacy.name)
+        val validated = DashRangeResume.hasValidator(identity.etag, identity.lastModified)
+        val local = readStoredRangeLayout()
+        if (validated && local != null && local.matches(url.toString(), identity) &&
+            DashRangeResume.offsets(file, local.ranges()) != null
+        ) return
+
+        // Only this track's directory may be reset. An incomplete import has no committed layout.
+        clearRangeResumeState()
+        if (!validated || !supportsRange || !DashRangeResume.singleLegacyTrack(legacy)) return
+        val layoutFile = File(directory, RANGE_LAYOUT_FILE_NAME)
+        if (layoutFile.canonicalFile != layoutFile) return
+        val old = readStoredRangeLayout(directory) ?: return
+        if (!old.matches(url.toString(), identity)) return
+        val ranges = old.ranges()
+        val offsets = DashRangeResume.offsets(legacy, ranges) ?: return
+        val timestamp = legacy.lastModified()
+        DashRangeResume.copyPrefixes(legacy, file, ranges, offsets, ::throwIfControlRequested)
+        if (legacy.lastModified() != timestamp || !DashRangeResume.singleLegacyTrack(legacy) ||
+            readStoredRangeLayout(directory) != old
+        ) {
+            throw IOException("DASH source changed during resume import")
+        }
+        writeRangeLayout(File(destination, RANGE_LAYOUT_FILE_NAME), old)
+    }
+
     private fun loadOrCreateRangeLayout(
         resourceIdentity: ResourceIdentity,
         fileChannel: FileChannel
@@ -630,7 +722,7 @@ class CustomFileDownloader(
         val layoutFile = File(directory, RANGE_LAYOUT_FILE_NAME)
         val stored = readStoredRangeLayout()
         if (stored != null && stored.matches(url.toString(), resourceIdentity)) {
-            return stored.chunks.sortedBy { it.index }.map { it.start..it.end }
+            return stored.ranges()
         }
 
         clearRangeResumeState()
@@ -650,13 +742,20 @@ class CustomFileDownloader(
         return ranges
     }
 
-    private fun readStoredRangeLayout(): RangeLayout? {
-        val directory = file.parentFile ?: return null
+    private fun readStoredRangeLayout(directory: File? = file.parentFile): RangeLayout? {
+        directory ?: return null
         val layoutFile = File(directory, RANGE_LAYOUT_FILE_NAME)
         if (!layoutFile.isFile) return null
-        return runCatching {
-            Gson().fromJson(layoutFile.readText(Charsets.UTF_8), RangeLayout::class.java)
-        }.getOrNull()
+        return try {
+            val json = JsonParser.parseString(layoutFile.readText(Charsets.UTF_8))
+            if (dashLegacyFile != null && (!json.isJsonObject || !DashRangeResume.completeLayout(json.asJsonObject))) {
+                return null
+            }
+            Gson().fromJson(json, RangeLayout::class.java)
+        } catch (error: com.google.gson.JsonParseException) {
+            AppLogger.w("Invalid range layout error=${error.javaClass.simpleName}")
+            null
+        }
     }
 
     private fun createRanges(contentSize: Long): List<LongRange> {
@@ -713,6 +812,7 @@ class CustomFileDownloader(
                     onCallCreated = { call ->
                         scopedCalls += call
                         activeCalls += call
+                        if (isSystemInterrupted.get()) call.cancel()
                     }
                 ).use(block)
             } finally {
@@ -721,6 +821,7 @@ class CustomFileDownloader(
         }
         val call = client.newCall(request)
         activeCalls.add(call)
+        if (isSystemInterrupted.get()) call.cancel()
         return try {
             call.execute().use(block)
         } finally {
@@ -748,20 +849,22 @@ class CustomFileDownloader(
         val lastModified: String?,
         val chunks: List<RangeLayoutChunk>
     ) {
+        fun ranges(): List<LongRange> = chunks.sortedBy { it.index }.map { it.start..it.end }
+
         fun matches(expectedUrl: String, identity: ResourceIdentity): Boolean {
             if (schemaVersion != RANGE_LAYOUT_SCHEMA_VERSION ||
                 resourceUrl != expectedUrl ||
                 totalLength != identity.totalLength ||
                 etag != identity.etag ||
                 lastModified != identity.lastModified ||
-                chunks.isEmpty()
+                chunks.isNullOrEmpty() || chunks.filterNotNull().size != chunks.size
             ) return false
 
             val ordered = chunks.sortedBy { it.index }
             if (ordered.map { it.index } != ordered.indices.toList()) return false
             if (ordered.first().start != 0L || ordered.last().end != totalLength - 1L) return false
             return ordered.zipWithNext().all { (left, right) ->
-                left.start <= left.end && left.end + 1L == right.start
+                left.start >= 0 && left.start <= left.end && left.end < totalLength && left.end + 1L == right.start
             } && ordered.last().start <= ordered.last().end
         }
     }

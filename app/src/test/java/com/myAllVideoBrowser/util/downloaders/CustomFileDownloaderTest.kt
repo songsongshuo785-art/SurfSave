@@ -2,6 +2,14 @@ package com.myAllVideoBrowser.util.downloaders.custom_downloader
 
 import android.app.Application
 import com.google.gson.Gson
+import com.myAllVideoBrowser.util.downloaders.DownloadHttpException
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -18,12 +26,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
-import java.nio.file.Files
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -136,10 +138,14 @@ class CustomFileDownloaderTest {
     @Test
     fun multipleRangeFailures_convergeToOneTerminalFailure() {
         val payload = "M".repeat(3_000)
-        server.enqueue(MockResponse().setResponseCode(200).setBody(payload))
-        server.enqueue(rangeResponse("bytes 0-0/3000", "M"))
-        server.enqueue(MockResponse().setResponseCode(503))
-        server.enqueue(MockResponse().setResponseCode(503))
+        val attempted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range") ?: return MockResponse().setBody(payload)
+                if (range == "bytes=0-0") return rangeResponse("bytes 0-0/3000", "M")
+                return MockResponse().setResponseCode(if (attempted.add(range)) 503 else 416)
+            }
+        }
 
         val listener = RecordingDownloadListener()
         createDownloader(listener, threadCount = 2).download()
@@ -148,6 +154,9 @@ class CustomFileDownloaderTest {
         assertEquals(1, listener.failures.size)
         assertEquals(2, listener.chunkFailureCount.get())
         assertEquals(1, listener.terminalCount())
+        assertEquals(416, (listener.failures.single() as DownloadHttpException).code)
+        assertEquals(6, server.requestCount)
+        assertEquals(setOf("bytes=0-1499", "bytes=1500-2999"), attempted)
     }
 
     @Test
@@ -260,6 +269,7 @@ class CustomFileDownloaderTest {
                 .setHeader("Content-Range", "bytes 0-1499/1500")
                 .setChunkedBody("S".repeat(1_000), 256)
         )
+        server.enqueue(MockResponse().setResponseCode(416))
 
         val listener = RecordingDownloadListener()
         createDownloader(listener).download()
@@ -267,9 +277,10 @@ class CustomFileDownloaderTest {
         assertEquals(0, listener.successCount.get())
         assertEquals(1, listener.failures.size)
         assertEquals(1, listener.terminalCount())
-        // chunk 内部会进行有限次重试；无论最终是 EOF 还是后续 Range 校验错误，
-        // 核心约束是：短响应绝不能触发 success，且 failure 只回调一次。
-        assertTrue(listener.failures.single().message.orEmpty().isNotBlank())
+        assertEquals(416, (listener.failures.single() as DownloadHttpException).code)
+        assertEquals(4, server.requestCount)
+        val requests = List(4) { server.takeRequest().getHeader("Range") }
+        assertEquals(listOf(null, "bytes=0-0", "bytes=0-1499", "bytes=1000-1499"), requests)
     }
 
     @Test
@@ -364,6 +375,75 @@ class CustomFileDownloaderTest {
             assertEquals(CustomFileDownloader.SYSTEM_INTERRUPTED_ACTION, listener.failures.single().message)
             assertTrue(downloadDirectory.isDirectory)
             assertTrue(outputFile.exists())
+            assertFalse(File(downloadDirectory, "cancel").exists())
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun interruptedOwnerDoesNotReleaseFilesBeforeLastChunkCallbackExits() {
+        enqueueSlowSingleStream("A".repeat(8192))
+        val progress = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val terminal = CountDownLatch(1)
+        val listener = object : DownloadListener by RecordingDownloadListener() {
+            override fun onProgressUpdate(downloadedBytes: Long, totalBytes: Long) {
+                progress.countDown()
+                try {
+                    unblock.await(5, TimeUnit.SECONDS)
+                } catch (stop: InterruptedException) {
+                    interrupted.countDown()
+                    unblock.await(5, TimeUnit.SECONDS)
+                }
+            }
+            override fun onFailure(e: Throwable) { terminal.countDown() }
+        }
+        val transfer = createDownloader(listener, forceStream = true)
+        val owner = Thread { transfer.download() }
+        owner.start()
+        try {
+            assertTrue(progress.await(5, TimeUnit.SECONDS))
+            owner.interrupt()
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS))
+            assertFalse(terminal.await(250, TimeUnit.MILLISECONDS))
+        } finally {
+            unblock.countDown()
+            owner.join(5_000)
+        }
+        assertFalse(owner.isAlive)
+        assertEquals(0L, terminal.count)
+    }
+
+    @Test
+    fun systemStopWhileResumingMoreRangesThanThreadsReleasesQueuedFutures() {
+        val block = 128 * 1024
+        val length = 3 * block
+        val payload = "R".repeat(length)
+        outputFile.writeBytes(ByteArray(length))
+        writeRangeLayout(length.toLong(), List(3) { index ->
+            (index * block).toLong() until (index + 1L) * block
+        })
+        server.enqueue(MockResponse().setBody(payload))
+        server.enqueue(rangeResponse("bytes 0-0/$length", "R"))
+        server.enqueue(
+            rangeResponse("bytes 0-${block - 1}/$length", payload.take(block))
+                .throttleBody(512, 30L, TimeUnit.MILLISECONDS)
+        )
+
+        val listener = RecordingDownloadListener()
+        val executor = Executors.newSingleThreadExecutor()
+        val downloader = createDownloader(listener, threadCount = 1)
+        try {
+            val download = executor.submit { downloader.download() }
+            waitUntil { server.requestCount >= 3 && File(downloadDirectory, "chunk_0").length() > 0 }
+            downloader.interruptForSystemStop()
+            download.get(5, TimeUnit.SECONDS)
+            assertEquals(1, listener.terminalCount())
+            assertEquals(CustomFileDownloader.SYSTEM_INTERRUPTED_ACTION, listener.failures.single().message)
+            assertEquals(3, server.requestCount)
+            assertTrue(File(downloadDirectory, "range_layout_v1.json").isFile)
             assertFalse(File(downloadDirectory, "cancel").exists())
         } finally {
             executor.shutdownNow()

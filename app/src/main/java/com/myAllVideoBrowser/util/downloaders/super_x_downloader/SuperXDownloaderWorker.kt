@@ -17,6 +17,7 @@ import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.Progres
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.control.FileBasedDownloadController
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.HlsDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.HlsLiveDownloader
+import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.ManifestDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdLiveDownloader
 import com.myAllVideoBrowser.util.downloaders.taskDirectory
@@ -26,252 +27,172 @@ import com.myAllVideoBrowser.util.media.DownloadStrategy
 import java.io.File
 import java.io.IOException
 import java.util.Locale
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.collections.filter
 import kotlin.collections.first
 import kotlin.collections.flatMap
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
 
 class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters) :
     GenericDownloadWorkerWrapper(appContext, workerParams) {
     internal override val engine = DownloadEngineKind.SUPERX
 
-
     @Volatile
     private lateinit var taskId: String
-    private val workerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val activeControllers = CopyOnWriteArrayList<FileBasedDownloadController>()
 
-    override fun handleAction(
+    private val calls = ManifestExecutionCalls()
+
+    override fun onWorkCancelled() = calls.cancel()
+
+    override suspend fun handleAction(
         action: String, task: VideoTaskItem, headers: Map<String, String>, isFileRemove: Boolean
     ) {
-        taskId = task.mId ?: inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)!!
-        val downloadDir = taskDirectory(fileUtil.tmpDir, taskId)
+        taskId = task.mId ?: requireNotNull(inputData.getString(GenericDownloader.Constants.TASK_ID_KEY))
+        val directory = taskDirectory(fileUtil.tmpDir, taskId)
         val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
-
-        val controller = FileBasedDownloadController(downloadDir)
-        activeControllers.add(controller)
-
+        val controller = FileBasedDownloadController(directory)
+        val mergeOnly = action == GenericDownloader.DownloaderActions.STOP_SAVE_ACTION
         try {
             when (action) {
-                GenericDownloader.DownloaderActions.DOWNLOAD, GenericDownloader.DownloaderActions.RESUME -> {
-                    if (execution?.checkpoint(status = VideoTaskState.PREPARE, force = true) != true) {
+                GenericDownloader.DownloaderActions.CANCEL -> {
+                    val running = GenericDownloader.isWorkScheduled(applicationContext, taskId)
+                    downloadQueueManager.withCanceledExecution(taskId, token, controller::requestCancel)
+                    if (running) completeWork(Result.success())
+                    else finishWork(task.also { it.taskState = VideoTaskState.CANCELED })
+                    return
+                }
+                GenericDownloader.DownloaderActions.PAUSE -> {
+                    downloadQueueManager.withPausedExecution(taskId, token, controller::requestPause)
+                    completeWork(Result.success())
+                    return
+                }
+                GenericDownloader.DownloaderActions.STOP_SAVE_ACTION -> {
+                    if (GenericDownloader.isWorkScheduled(applicationContext, taskId)) {
+                        downloadQueueManager.withActiveExecution(taskId, token, controller::requestStopAndSave)
                         completeWork(Result.success())
                         return
                     }
-                    if (downloadQueueManager.withActiveExecution(taskId, token, controller::start)) {
-                        startDownload(task, headers)
-                    } else {
-                        completeWork(Result.success())
-                    }
                 }
-
-                GenericDownloader.DownloaderActions.CANCEL -> {
-                    AppLogger.d("HLS: Cancel action received for task $taskId. Creating flag file.")
-                    val isWorkerRunning =
-                        GenericDownloader.isWorkScheduled(applicationContext, taskId)
-                    downloadQueueManager.withCanceledExecution(taskId, token, controller::requestCancel)
-                    if (isWorkerRunning) {
-                        completeWork(Result.success())
-                    } else {
-                        finishWork(task.also { it.taskState = VideoTaskState.CANCELED })
-                    }
-                }
-
-                GenericDownloader.DownloaderActions.PAUSE -> {
-                    AppLogger.d("HLS: Pause action received for task $taskId. Creating flag file.")
-                    downloadQueueManager.withPausedExecution(taskId, token, controller::requestPause)
-                    completeWork(Result.success())
-                }
-
-                GenericDownloader.DownloaderActions.STOP_SAVE_ACTION -> {
-                    AppLogger.d("HLS (Live): Stop and Save action received for task $taskId.")
-                    val isWorkerRunning =
-                        GenericDownloader.isWorkScheduled(applicationContext, taskId)
-
-                    if (isWorkerRunning) {
-                        AppLogger.d("HLS (Live): Worker is active. Signaling it to stop and save.")
-                        downloadQueueManager.withActiveExecution(taskId, token, controller::requestStopAndSave)
-                        completeWork(Result.success()) // Acknowledge the request
-                    } else {
-                        if (execution?.checkpoint(status = VideoTaskState.PREPARE, live = true, force = true) != true) {
-                            completeWork(Result.success())
-                            return
-                        }
-                        AppLogger.d("SuperX (Live): No active worker found. Starting a merge-only job.")
-                        when {
-                            !isLiveInput -> {
-                                finishWork(task.also {
-                                    it.taskState = VideoTaskState.ERROR
-                                    it.errorMessage = "Stop and save is only supported for live downloads."
-                                })
-                            }
-                            isHlsPlaylist() -> startLiveHlsDownloadLoop(
-                                task,
-                                headers,
-                                mergeOnly = true
-                            )
-                            isMpdPlaylist() -> startMpdLiveDownload(
-                                task,
-                                headers,
-                                mergeOnly = true
-                            )
-                            else -> finishWork(task.also {
-                                it.taskState = VideoTaskState.ERROR
-                                it.errorMessage = "Unsupported live manifest type."
-                            })
-                        }
-                    }
-                }
+                GenericDownloader.DownloaderActions.DOWNLOAD,
+                GenericDownloader.DownloaderActions.RESUME -> Unit
+                else -> throw IllegalArgumentException("Unsupported manifest download action")
             }
-        } catch (e: IOException) {
+            if (execution?.checkpoint(status = VideoTaskState.PREPARE, live = mergeOnly, force = true) != true) {
+                completeWork(Result.success())
+                return
+            }
+            currentCoroutineContext().ensureActive()
+            if (!downloadQueueManager.withActiveExecution(taskId, token, controller::start)) {
+                completeWork(Result.success())
+                return
+            }
+        } catch (error: IOException) {
             if (action == GenericDownloader.DownloaderActions.DOWNLOAD ||
                 action == GenericDownloader.DownloaderActions.RESUME
             ) {
-                initializationFailed(e)
+                initializationFailed(error)
                 completeWork(Result.failure())
             } else {
                 completeWork(Result.retry())
             }
-            AppLogger.e("SuperX: Failed to create state flag file error=${DiagnosticLogRedaction.errorType(e)}")
+            AppLogger.e("SuperX control failed error=${DiagnosticLogRedaction.errorType(error)}")
+            return
         }
+
+        // The directory and flag owner are fixed for the entire execution. Clearing the
+        // flags again here would discard a pause/cancel accepted after withActiveExecution.
+        if (!mergeOnly) {
+            downloadTaskLogger.info(taskId, "SuperX download started")
+            showProgress(task.also { it.mId = taskId }, Progress(0, 0))
+        }
+        val live = isLiveInput
+        val hls = isHlsPlaylist()
+        if (mergeOnly && !live || !hls && !isMpdPlaylist()) {
+            finishWork(task.also {
+                it.taskState = VideoTaskState.ERROR
+                it.errorMessage = when {
+                    mergeOnly && !live -> "Stop and save is only supported for live downloads."
+                    mergeOnly -> "Unsupported live manifest type."
+                    else -> "Unsupported manifest type."
+                }
+            })
+            return
+        }
+        val requestHeaders = if (restoredPayload != null || mergeOnly) headers else decodeCookieHeader(headers)
+        val label = (if (hls) "HLS" else "MPD") + (if (live) " Live" else "")
+        val output = try {
+            val downloader = strategy(hls, live, mergeOnly)
+            downloader.download(task, requestHeaders, directory, controller) { progress ->
+                onProgress(progress, task, isSizeEstimated = !live, isLive = live)
+            }
+        } catch (error: Exception) {
+            // A system stop must preserve resumable files. Explicit user signals are handled
+            // below only while this WorkManager execution is still active.
+            currentCoroutineContext().ensureActive()
+            when (controller.interruptionReason()) {
+                FileBasedDownloadController.InterruptionReason.CANCEL -> task.taskState = VideoTaskState.CANCELED
+                FileBasedDownloadController.InterruptionReason.PAUSE -> {
+                    task.taskState = VideoTaskState.PAUSE
+                    task.errorMessage = "Paused"
+                }
+                else -> {
+                    if (error is CancellationException) throw error
+                    AppLogger.e("$label download failed error=${DiagnosticLogRedaction.errorType(error)}")
+                    task.taskState = VideoTaskState.ERROR
+                    task.errorMessage = "$label download failed: ${error.message}"
+                }
+            }
+            finishWork(task)
+            return
+        }
+        currentCoroutineContext().ensureActive()
+        finishWork(task.also {
+            it.taskState = VideoTaskState.SUCCESS
+            it.filePath = output.absolutePath
+            it.totalSize = output.length()
+            it.downloadSize = it.totalSize
+            it.errorMessage = null
+        })
     }
 
-
-    private fun startDownload(task: VideoTaskItem, headersRaw: Map<String, String>) {
-        val taskDuration = restoredPayload?.duration ?: inputData.getLong(GenericDownloader.Constants.DURATION, 0)
-        AppLogger.d("Custom M3U8/MPD: Starting download for initial taskId: $taskId with duration: $taskDuration")
-        downloadTaskLogger.info(taskId, "SuperX download started: ${task.fileName}")
-
-        val headers = if (restoredPayload != null) headersRaw else decodeCookieHeader(headersRaw)
-
-        val isLive = isLiveInput
-
-        // 先前台化，再联网解析 manifest：后台配额/进程回收不会在 manifest 请求阶段把任务掐掉。
-        showProgress(task.also { it.mId = taskId }, Progress(0, 0))
-
-        // Check if the URL is a playlist
-        if (isHlsPlaylist()) {
-            AppLogger.d("HLS Playlist detected. Starting advanced parsing flow.")
-            if (isLive) {
-                startLiveHlsDownloadLoop(task, headers)
-            } else {
-                startHlsDownload(task, headers)
-            }
-        } else if (isMpdPlaylist()) {
-            AppLogger.d("MPD Manifest detected. Starting advanced parsing flow.")
-            if (isLive) {
-                startMpdLiveDownload(task, headers)
-            } else {
-                startMpdDownload(task, headers)
-            }
-        } else {
-            val tsk = task.apply {
-                this.taskState = VideoTaskState.ERROR
-                this.errorMessage = "Unsupported manifest type."
-            }
-            finishWork(tsk)
+    private fun strategy(hls: Boolean, live: Boolean, mergeOnly: Boolean): ManifestDownloader {
+        val client = proxyOkHttpClient.getProxyOkHttpClient().newBuilder().eventListener(calls).build()
+        val merge: (Progress, VideoTaskItem) -> Unit = { progress, item ->
+            if (hls && live) item.taskState = VideoTaskState.PREPARE
+            onProgress(progress, item, isSizeEstimated = true, isLive = live, isOnMerge = true)
         }
-    }
-
-    private fun startLiveHlsDownloadLoop(
-        task: VideoTaskItem,
-        headers: Map<String, String>,
-        mergeOnly: Boolean = false
-    ) {
-        AppLogger.d("HLS (Live): Delegating download for task $taskId to HlsLiveDownloader strategy.")
-        val hlsTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
-        val controller = FileBasedDownloadController(hlsTmpDir)
-        activeControllers.add(controller)
-        controller.start()
-
-        workerScope.launch {
-            try {
-                val httpClient = proxyOkHttpClient.getProxyOkHttpClient()
-                // 1. Instantiate the HlsLiveDownloader strategy
-                val liveDownloader = HlsLiveDownloader(
-                    httpClient = httpClient,
-                    getMediaPlaylists = { url, requestHeaders ->
-                        getMediaPlaylists(httpClient, url, requestHeaders)
-                    },
-                    onMergeProgress = { progress, progressTask ->
-                        onProgress(
-                            progress,
-                            progressTask.also {
-                                it.taskState = VideoTaskState.PREPARE
-                            },
-                            isSizeEstimated = true,
-                            isLIve = true,
-                            isOnMerge = true
-                        )
-                    },
-                    videoCodec = selectedVideoCodec,
-                    mergeOnly = mergeOnly
-                )
-
-                // 2. Execute the download. This handles the entire live recording loop.
-                val finalOutputFile = liveDownloader.download(
-                    task = task,
-                    headers = headers,
-                    downloadDir = hlsTmpDir,
-                    controller = controller,
-                    onProgress = { progress ->
-                        onProgress(progress, task, isSizeEstimated = false, isLIve = true)
-                    }
-                )
-
-                // 3. Handle success
-                AppLogger.d("HLS (Live): Strategy download completed successfully.")
-                val completedTask = task.also {
-                    it.taskState = VideoTaskState.SUCCESS
-                    it.filePath = finalOutputFile.absolutePath
-                    it.totalSize = finalOutputFile.length()
-                    it.downloadSize = it.totalSize
-                    it.errorMessage = null
-                }
-                finishWork(completedTask)
-
-            } catch (e: Exception) {
-                // 4. Handle failures (Pause, Cancel, Error)
-                val interruptionReason = controller.interruptionReason()
-                if (e is CancellationException &&
-                    interruptionReason != FileBasedDownloadController.InterruptionReason.PAUSE &&
-                    interruptionReason != FileBasedDownloadController.InterruptionReason.CANCEL
-                ) {
-                    throw e
-                }
-                when (interruptionReason) {
-                    FileBasedDownloadController.InterruptionReason.CANCEL -> {
-                        AppLogger.d("HLS (Live): Task $taskId was canceled.")
-                        finishWork(task.apply { taskState = VideoTaskState.CANCELED })
-                        return@launch
-                    }
-
-                    FileBasedDownloadController.InterruptionReason.PAUSE -> {
-                        AppLogger.d("HLS (Live): Task $taskId is pausing gracefully.")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.PAUSE
-                            it.errorMessage = "Paused"
-                        })
-                    }
-
-                    FileBasedDownloadController.InterruptionReason.NONE,
-                    FileBasedDownloadController.InterruptionReason.STOP_AND_SAVE -> {
-                        AppLogger.e("HLS (Live): Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.ERROR
-                            it.errorMessage = "HLS Live download failed: ${e.message}"
-                        })
-                    }
-                }
-            }
+        return when {
+            hls && live -> HlsLiveDownloader(
+                httpClient = client,
+                getMediaPlaylists = { url, headers -> getMediaPlaylists(client, url, headers) },
+                onMergeProgress = merge,
+                videoCodec = selectedVideoCodec,
+                mergeOnly = mergeOnly
+            )
+            live -> MpdLiveDownloader(
+                httpClient = client,
+                getMpdRepresentations = { url, headers -> getMpdRepresentations(client, url, headers) },
+                onMergeProgress = merge,
+                videoCodec = selectedVideoCodec,
+                mergeOnly = mergeOnly
+            )
+            hls -> HlsDownloader(
+                httpClient = client,
+                getMediaSegments = { url, headers -> getMediaSegments(client, url, headers) },
+                onMergeProgress = merge,
+                threadCount = sharedPrefHelper.getM3u8DownloaderThreadCount(),
+                videoCodec = selectedVideoCodec
+            )
+            else -> MpdDownloader(
+                httpClient = client,
+                getMpdRepresentations = { url, headers -> getMpdRepresentations(client, url, headers) },
+                onMergeProgress = merge,
+                threadCount = sharedPrefHelper.getM3u8DownloaderThreadCount(),
+                videoCodec = selectedVideoCodec
+            )
         }
     }
 
@@ -340,180 +261,6 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         }
 
         return Pair(videoPlaylist, audioPlaylist)
-    }
-
-    private fun startMpdDownload(task: VideoTaskItem, headers: Map<String, String>) {
-        AppLogger.d("MPD: Delegating download for task $taskId to MpdDownloader strategy.")
-        val mpdTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
-        val controller = FileBasedDownloadController(mpdTmpDir)
-        activeControllers.add(controller)
-        controller.start()
-
-        workerScope.launch {
-            try {
-                val httpClient = proxyOkHttpClient.getProxyOkHttpClient()
-                // 1. Instantiate the MpdDownloader strategy
-                val mpdDownloader = MpdDownloader(
-                    httpClient = httpClient,
-                    getMpdRepresentations = { url, requestHeaders ->
-                        getMpdRepresentations(httpClient, url, requestHeaders)
-                    },
-                    onMergeProgress = { progress, progressTask ->
-                        onProgress(
-                            progress,
-                            progressTask,
-                            isSizeEstimated = true,
-                            isOnMerge = true
-                        )
-                    },
-                    threadCount = sharedPrefHelper.getM3u8DownloaderThreadCount(),
-                    videoCodec = selectedVideoCodec
-                )
-
-                // 2. Execute the download. This one method handles both segment and BaseURL logic.
-                val finalOutputFile = mpdDownloader.download(
-                    task = task,
-                    headers = headers,
-                    downloadDir = mpdTmpDir,
-                    controller = controller,
-                    onProgress = { progress ->
-                        onProgress(progress, task, isSizeEstimated = true)
-                    }
-                )
-
-                // 3. Handle success
-                AppLogger.d("MPD: Strategy download completed successfully.")
-                val completedTask = task.also {
-                    it.taskState = VideoTaskState.SUCCESS
-                    it.filePath = finalOutputFile.absolutePath
-                    it.totalSize = finalOutputFile.length()
-                    it.downloadSize = it.totalSize
-                    it.errorMessage = null
-                }
-                finishWork(completedTask)
-
-            } catch (e: Exception) {
-                // 4. Handle failures
-                if (e is CancellationException &&
-                    controller.interruptionReason() == FileBasedDownloadController.InterruptionReason.NONE
-                ) {
-                    return@launch
-                }
-                when {
-                    controller.isCancelRequested() -> {
-                        AppLogger.d("MPD: Task $taskId was canceled by user.")
-                        finishWork(task.also { it.taskState = VideoTaskState.CANCELED })
-                        return@launch
-                    }
-
-                    controller.isPauseRequested() || e is CancellationException -> {
-                        AppLogger.d("MPD: Task $taskId is pausing gracefully.")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.PAUSE
-                            it.errorMessage = "Paused"
-                        })
-                    }
-
-                    else -> {
-                        AppLogger.e("MPD: Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.ERROR
-                            it.errorMessage = "MPD download failed: ${e.message}"
-                        })
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startMpdLiveDownload(
-        task: VideoTaskItem,
-        headers: Map<String, String>,
-        mergeOnly: Boolean = false
-    ) {
-        AppLogger.d("MPD (Live): Delegating download for task $taskId to MpdLiveDownloader strategy.")
-        val mpdTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
-        val controller = FileBasedDownloadController(mpdTmpDir)
-        activeControllers.add(controller)
-        controller.start()
-
-        workerScope.launch {
-            try {
-                val httpClient = proxyOkHttpClient.getProxyOkHttpClient()
-                // 1. Instantiate the MpdLiveDownloader strategy
-                val liveDownloader = MpdLiveDownloader(
-                    httpClient = httpClient,
-                    getMpdRepresentations = { url, requestHeaders ->
-                        getMpdRepresentations(httpClient, url, requestHeaders)
-                    },
-                    onMergeProgress = { progress, progressTask ->
-                        onProgress(
-                            progress,
-                            progressTask,
-                            isSizeEstimated = true,
-                            isLIve = true,
-                            isOnMerge = true
-                        )
-                    },
-                    videoCodec = selectedVideoCodec,
-                    mergeOnly = mergeOnly
-                )
-
-                // 2. Execute the download. This handles the entire live recording loop.
-                val finalOutputFile = liveDownloader.download(
-                    task = task,
-                    headers = headers,
-                    downloadDir = mpdTmpDir,
-                    controller = controller,
-                    onProgress = { progress ->
-                        onProgress(progress, task, isSizeEstimated = false, isLIve = true)
-                    }
-                )
-
-                // 3. Handle success
-                AppLogger.d("MPD (Live): Strategy download completed successfully.")
-                val completedTask = task.also {
-                    it.taskState = VideoTaskState.SUCCESS
-                    it.filePath = finalOutputFile.absolutePath
-                    it.totalSize = finalOutputFile.length()
-                    it.downloadSize = it.totalSize
-                    it.errorMessage = null
-                }
-                finishWork(completedTask)
-
-            } catch (e: Exception) {
-                // 4. Handle failures without promoting an interrupted partial file to success.
-                val interruptionReason = controller.interruptionReason()
-                if (e is CancellationException &&
-                    interruptionReason != FileBasedDownloadController.InterruptionReason.PAUSE &&
-                    interruptionReason != FileBasedDownloadController.InterruptionReason.CANCEL
-                ) {
-                    throw e
-                }
-                when (interruptionReason) {
-                    FileBasedDownloadController.InterruptionReason.CANCEL -> {
-                        AppLogger.d("MPD (Live): Task $taskId was canceled by user.")
-                        finishWork(task.apply { taskState = VideoTaskState.CANCELED })
-                        return@launch
-                    }
-                    FileBasedDownloadController.InterruptionReason.PAUSE -> {
-                        AppLogger.d("MPD (Live): Task $taskId was paused by user.")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.PAUSE
-                            it.errorMessage = "Paused"
-                        })
-                    }
-                    FileBasedDownloadController.InterruptionReason.NONE,
-                    FileBasedDownloadController.InterruptionReason.STOP_AND_SAVE -> {
-                        AppLogger.e("MPD (Live): Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.ERROR
-                            it.errorMessage = "MPD Live download failed: ${e.message}"
-                        })
-                    }
-                }
-            }
-        }
     }
 
     @Throws(IOException::class)
@@ -591,91 +338,6 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         AppLogger.d("MPD: Final Selected Audio: ${finalAudioRep?.codecs ?: "None"}")
 
         return Pair(finalVideoRep, finalAudioRep)
-    }
-
-    private fun startHlsDownload(task: VideoTaskItem, headers: Map<String, String>) {
-        AppLogger.d("HLS: Delegating download for task $taskId to HlsDownloader strategy.")
-        val hlsTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
-        val controller = FileBasedDownloadController(hlsTmpDir)
-        activeControllers.add(controller)
-        controller.start()
-
-        // The worker's main coroutine scope will manage the lifecycle of the download.
-        workerScope.launch {
-            try {
-                val httpClient = proxyOkHttpClient.getProxyOkHttpClient()
-                // 1. Instantiate the HlsDownloader strategy with its dependencies.
-                val hlsDownloader = HlsDownloader(
-                    httpClient = httpClient,
-                    getMediaSegments = { url, requestHeaders ->
-                        getMediaSegments(httpClient, url, requestHeaders)
-                    },
-                    onMergeProgress = { progress, progressTask ->
-                        onProgress(
-                            progress,
-                            progressTask,
-                            isSizeEstimated = true,
-                            isOnMerge = true
-                        )
-                    },
-                    threadCount = sharedPrefHelper.getM3u8DownloaderThreadCount(),
-                    videoCodec = selectedVideoCodec
-                )
-
-                // 2. Execute the download. This suspend fun handles everything.
-                val finalOutputFile = hlsDownloader.download(
-                    task = task,
-                    headers = headers,
-                    downloadDir = hlsTmpDir,
-                    controller = controller,
-                    onProgress = { progress ->
-                        onProgress(progress, task, isSizeEstimated = true)
-                    }
-                )
-
-                // 3. Handle success.
-                AppLogger.d("HLS: Strategy download completed successfully.")
-                val completedTask = task.also {
-                    it.taskState = VideoTaskState.SUCCESS
-                    it.filePath = finalOutputFile.absolutePath
-                    it.totalSize = finalOutputFile.length()
-                    it.downloadSize = it.totalSize
-                    it.errorMessage = null
-                }
-                finishWork(completedTask)
-
-            } catch (e: Exception) {
-                // 4. Handle failures, including pause and cancel.
-                if (e is CancellationException &&
-                    controller.interruptionReason() == FileBasedDownloadController.InterruptionReason.NONE
-                ) {
-                    return@launch
-                }
-                when {
-                    controller.isCancelRequested() -> {
-                        AppLogger.d("HLS: Task $taskId was canceled by user.")
-                        finishWork(task.apply { taskState = VideoTaskState.CANCELED })
-                        return@launch
-                    }
-
-                    controller.isPauseRequested() || e is CancellationException -> {
-                        AppLogger.d("HLS: Task $taskId is pausing gracefully.")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.PAUSE
-                            it.errorMessage = "Paused"
-                        })
-                    }
-                    // Handle other errors.
-                    else -> {
-                        AppLogger.e("HLS: Download failed for task $taskId: error=${DiagnosticLogRedaction.errorType(e)}")
-                        finishWork(task.also {
-                            it.taskState = VideoTaskState.ERROR
-                            it.errorMessage = "HLS download failed: ${e.message}"
-                        })
-                    }
-                }
-            }
-        }
     }
 
     @Throws(IOException::class)
@@ -835,16 +497,6 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         }
     }
 
-    override fun onWorkCancelled() {
-        setDone()
-        workerScope.cancel()
-    }
-
-    override fun afterDone() {
-        activeControllers.clear()
-        workerScope.cancel()
-    }
-
     private fun showProgress(taskItem: VideoTaskItem, progress: Progress) {
         val isLive = isLiveInput
 
@@ -924,11 +576,11 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         progress: Progress,
         task: VideoTaskItem,
         isSizeEstimated: Boolean,
-        isLIve: Boolean = false,
+        isLive: Boolean = false,
         isOnMerge: Boolean = false
     ) {
         if (getDone()) return
-        val live = isLIve || task.isLive
+        val live = isLive || task.isLive
         if (!isOnMerge && !isSizeEstimated && !live) return
         val info = when {
             isOnMerge -> task.lineInfo.orEmpty()

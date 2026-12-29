@@ -96,6 +96,7 @@ class ErrorLogRecorderTest {
         assertFalse(text.contains("Bearer abc"))
         assertFalse(text.contains("xyz"))
         assertFalse(text.contains("signature=123"))
+        assertFalse(text.contains("https://x.com/v"))
         // 非敏感内容保留
         assertTrue(text.contains("quality=720"))
         assertTrue(text.contains("<redacted>"))

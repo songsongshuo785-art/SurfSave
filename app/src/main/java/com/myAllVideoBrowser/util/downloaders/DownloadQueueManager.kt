@@ -18,6 +18,8 @@ import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 @Singleton
 class DownloadQueueManager @Inject constructor(
@@ -55,7 +57,7 @@ class DownloadQueueManager @Inject constructor(
         val fingerprint = DownloadFingerprint.fromVideoInfo(templatedInfo)
         if (!force) {
             progressRepository.findDuplicateByFingerprint(fingerprint)?.let { existing ->
-                taskLogger.info(existing.id, "Duplicate download rejected for ${templatedInfo.name}")
+                taskLogger.info(existing.id, "Duplicate download rejected")
                 return EnqueueResult.Duplicate(
                     existing = existing,
                     incoming = templatedInfo,
@@ -87,7 +89,7 @@ class DownloadQueueManager @Inject constructor(
         )
 
         progressRepository.saveProgressInfo(task)
-        taskLogger.info(task.id, "Queued download ${task.videoInfo.name}")
+        taskLogger.info(task.id, "Queued download")
         val started = scheduleNextLocked().any { it.id == task.id }
         return EnqueueResult.Accepted(task, started)
     }
@@ -208,6 +210,25 @@ class DownloadQueueManager @Inject constructor(
         }
         progressRepository.deleteCommittedYtDlpCanceled(task.id, task.executionToken).accepted()
         scheduleNextLocked()
+    }
+
+    /** REPLACE can start a new Worker before the previous one has released its file handles. */
+    internal suspend fun acquireWriter(task: ProgressInfo): DownloadExecutionWriter? {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val previous = synchronized(this) {
+                val current = progressRepository.getProgressInfoById(task.id) ?: return null
+                if (current.executionToken != task.executionToken || !current.isActive ||
+                    current.stopReason != 0 || current.engineKind != task.engineKind
+                ) return null
+                val writer = DownloadExecutionWriter(
+                    progressRepository, current, current.logPath.ifBlank { taskLogger.logPath(current.id) }
+                )
+                writers.attach(writer) ?: return writer
+            }
+            // Control workers must stay free to request a pause or cancellation while we wait.
+            previous.await()
+        }
     }
 
     @Synchronized

@@ -48,7 +48,7 @@ object ErrorLogRecorder {
                     appendLine("[详情] $detail")
                     if (stack.isNotEmpty()) appendLine("[堆栈]$stack")
                 }
-                val redacted = DownloadTaskLogger.redact(raw)
+                val redacted = DownloadTaskLogger.redactForLog(raw)
                 atomicWriter(file, redacted.toByteArray(Charsets.UTF_8))
             }.onFailure { error ->
                 AppLogger.e("Failed to write latest download error log", error)

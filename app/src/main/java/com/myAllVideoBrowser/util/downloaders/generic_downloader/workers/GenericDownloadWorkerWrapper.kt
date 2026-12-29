@@ -16,12 +16,10 @@ import com.myAllVideoBrowser.util.downloaders.DownloadPublication
 import com.myAllVideoBrowser.util.downloaders.DownloadQueueManager
 import com.myAllVideoBrowser.util.downloaders.DownloadTaskLogger
 import com.myAllVideoBrowser.util.downloaders.clearTaskDirectory
-import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
-import io.reactivex.rxjava3.disposables.Disposable
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -54,20 +52,21 @@ abstract class GenericDownloadWorkerWrapper(
     @Inject
     lateinit var downloadTaskLogger: DownloadTaskLogger
 
-    private var disposable: Disposable? = null
-
     internal var execution: DownloadExecutionWriter? = null
         private set
     private var attached = false
 
-    internal override fun onExecutionRestored(task: ProgressInfo, downloading: Boolean) {
-        val writer = DownloadExecutionWriter(
-            progressRepository, task, task.logPath.ifBlank { downloadTaskLogger.logPath(task.id) }
-        )
-        execution = writer
+    internal override suspend fun onExecutionRestored(task: ProgressInfo, downloading: Boolean): Boolean {
         // Stop-and-save controls can coexist with the actual download. They never displace it.
+        execution = if (downloading) {
+            downloadQueueManager.acquireWriter(task) ?: return false
+        } else {
+            DownloadExecutionWriter(
+                progressRepository, task, task.logPath.ifBlank { downloadTaskLogger.logPath(task.id) }
+            )
+        }
         attached = downloading
-        if (downloading) downloadQueueManager.writers.attach(writer)
+        return true
     }
 
     internal override fun recoverRedispatchedPublication(task: ProgressInfo) {
@@ -106,7 +105,7 @@ abstract class GenericDownloadWorkerWrapper(
                 downloadTaskLogger.warn(writer.id, "Retained unverified temporary files")
             }
             if (item.taskState == VideoTaskState.ERROR || item.taskState == VideoTaskState.ENOSPC) {
-                downloadTaskLogger.error(writer.id, "Download failed: $info")
+                downloadTaskLogger.error(writer.id, "Download failed state=${item.taskState}")
             } else {
                 downloadTaskLogger.info(writer.id, "Download finished with state ${item.taskState}")
             }
@@ -170,32 +169,5 @@ abstract class GenericDownloadWorkerWrapper(
                 )
             )
         }
-    }
-
-    override fun handleAction(
-        action: String, task: VideoTaskItem, headers: Map<String, String>, isFileRemove: Boolean
-    ) {
-        when (action) {
-            GenericDownloader.DownloaderActions.DOWNLOAD -> {
-                throw UnsupportedOperationException("Download action is not implemented")
-            }
-
-            GenericDownloader.DownloaderActions.CANCEL -> {
-                throw UnsupportedOperationException("Download action is not implemented")
-            }
-
-            GenericDownloader.DownloaderActions.PAUSE -> {
-                throw UnsupportedOperationException("Download action is not implemented")
-            }
-
-            GenericDownloader.DownloaderActions.RESUME -> {
-                throw UnsupportedOperationException("Resume action is not implemented")
-            }
-        }
-    }
-
-    override fun finishWork(item: VideoTaskItem?) {
-        setDone()
-        disposable?.dispose()
     }
 }

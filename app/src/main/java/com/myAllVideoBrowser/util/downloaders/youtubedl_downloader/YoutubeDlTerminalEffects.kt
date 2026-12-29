@@ -98,7 +98,7 @@ class YoutubeDlTerminalEffects @Inject constructor(
             if (status == VideoTaskState.ERROR || status == VideoTaskState.ENOSPC) {
                 taskLogger.error(
                     taskId,
-                    "yt-dlp execution failed: ${error.ifBlank { "Unknown error" }}"
+                    "yt-dlp execution failed state=$status"
                 )
             } else {
                 taskLogger.info(taskId, "yt-dlp execution committed state $status")
@@ -108,7 +108,7 @@ class YoutubeDlTerminalEffects @Inject constructor(
         try {
             cleanup()
         } catch (cleanupError: Throwable) {
-            AppLogger.e("yt-dlp terminal cleanup failed for $taskId", cleanupError)
+            AppLogger.e("yt-dlp terminal cleanup failed for $taskId error=${cleanupError.javaClass.simpleName}")
             runEffect(taskId, "write cleanup failure log") {
                 taskLogger.warn(taskId, "yt-dlp terminal cleanup failed", cleanupError)
             }
@@ -141,7 +141,7 @@ class YoutubeDlTerminalEffects @Inject constructor(
         try {
             action()
         } catch (error: Throwable) {
-            AppLogger.e("Failed to $name for yt-dlp task $taskId", error)
+            AppLogger.e("Failed to $name for yt-dlp task $taskId error=${error.javaClass.simpleName}")
         }
     }
 
@@ -149,7 +149,7 @@ class YoutubeDlTerminalEffects @Inject constructor(
         return try {
             action()
         } catch (error: Throwable) {
-            AppLogger.e("Failed to $name for yt-dlp task $taskId", error)
+            AppLogger.e("Failed to $name for yt-dlp task $taskId error=${error.javaClass.simpleName}")
             null
         }
     }

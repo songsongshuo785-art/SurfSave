@@ -11,6 +11,7 @@ import com.myAllVideoBrowser.util.FfmpegProcessor
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
 import com.myAllVideoBrowser.util.downloaders.DownloadPublication
 import com.myAllVideoBrowser.util.downloaders.DownloadRetryPolicy
+import com.myAllVideoBrowser.util.downloaders.clearTaskDirectory
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
@@ -19,6 +20,8 @@ import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.Progres
 import com.myAllVideoBrowser.util.downloaders.taskDirectory
 import java.io.File
 import java.net.URL
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 // TODO: REFACTORING
 class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerParameters) :
@@ -39,7 +42,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         private const val MAX_RETRY_ATTEMPTS = 2
     }
 
-    override fun handleAction(
+    override suspend fun handleAction(
         action: String, task: VideoTaskItem, headers: Map<String, String>, isFileRemove: Boolean
     ) {
         when (action) {
@@ -62,6 +65,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
             GenericDownloader.DownloaderActions.STOP_SAVE_ACTION -> {
                 stopAndSave(task)
             }
+            else -> throw IllegalArgumentException("Unsupported regular download action")
         }
     }
 
@@ -93,6 +97,13 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                 return
             }
 
+            if (item.taskState == VideoTaskState.CANCELED) {
+                downloadQueueManager.withCanceledExecution(taskId, writer.token) {
+                    if (!clearTaskDirectory(fileUtil.tmpDir, taskId)) {
+                        downloadTaskLogger.warn(taskId, "Retained unverified temporary files")
+                    }
+                }
+            }
             val committed = commitTerminal(item, published)
             if (committed && restoredPayload == null) {
                 CustomRegularDownloader.deleteHeadersStringFromSharedPreferences(applicationContext, taskId)
@@ -205,6 +216,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                 )
             }
 
+            if (getDone()) return
             val sourceFile = processedUri?.toFile() ?: sourcePath
             val result = DownloadPublication(
                 applicationContext, fileUtil, downloadTaskLogger, "Regular"
@@ -241,9 +253,9 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         }
     }
 
-    private fun startDownload(taskItem: VideoTaskItem, headers: Map<String, String>) {
+    private suspend fun startDownload(taskItem: VideoTaskItem, headers: Map<String, String>) {
         val taskId = inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)!!
-        downloadTaskLogger.info(taskId, "Regular download started: ${taskItem.fileName}")
+        downloadTaskLogger.info(taskId, "Regular download started")
         val url = taskItem.url
         if (execution?.checkpoint(status = VideoTaskState.PREPARE, force = true) != true) {
             completeWork(Result.success())
@@ -265,7 +277,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         updateProgressInfoAndStartDownload(taskItem, taskId, url, fixedHeaders)
     }
 
-    private fun updateProgressInfoAndStartDownload(
+    private suspend fun updateProgressInfoAndStartDownload(
         taskItem: VideoTaskItem, taskId: String, url: String, headers: Map<String, String>
     ) {
         val threadCount = sharedPrefHelper.getRegularDownloaderThreadCount()
@@ -284,6 +296,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         )
         activeDownloader = downloader
         try {
+            currentCoroutineContext().ensureActive()
             downloader.download()
         } finally {
             if (activeDownloader === downloader) activeDownloader = null
@@ -293,6 +306,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
     private fun createDownloadListener(taskItem: VideoTaskItem, taskId: String): DownloadListener {
         return object : DownloadListener {
             override fun onSuccess() {
+                if (getDone()) return
                 AppLogger.d("Download Success, proceeding to post-processing for $outputFileName")
                 // DO NOT call finishWork here. Instead, trigger the next step.
                 handleSuccessfulDownload(taskItem.also {
@@ -303,6 +317,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
             }
 
             override fun onFailure(e: Throwable) {
+                if (getDone()) return
                 lastFailure = e
                 if (e.message == CustomFileDownloader.SYSTEM_INTERRUPTED_ACTION) {
                     AppLogger.d("Regular download execution stopped by WorkManager; preserving resume data.")
@@ -310,7 +325,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                 }
 
                 AppLogger.e("Regular download failed error=${e.javaClass.simpleName}")
-                downloadTaskLogger.error(taskId, "Regular download failed: ${e.message}", e)
+                downloadTaskLogger.error(taskId, "Regular download failed: ${e.javaClass.simpleName}")
 
                 val taskState = when (e.message) {
                     CustomFileDownloader.STOPPED_AND_SAVE_ACTION -> VideoTaskState.SUCCESS
@@ -521,7 +536,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         try {
             completeWork(Result.failure())
         } catch (e: Throwable) {
-            AppLogger.e("Regular: resume failure failed", e)
+            AppLogger.e("Regular resume failed error=${e.javaClass.simpleName}")
         }
     }
 }

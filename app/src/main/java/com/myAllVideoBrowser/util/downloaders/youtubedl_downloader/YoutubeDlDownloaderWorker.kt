@@ -1,6 +1,5 @@
 package com.myAllVideoBrowser.util.downloaders.youtubedl_downloader
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Base64
 import androidx.work.WorkerParameters
@@ -14,7 +13,6 @@ import com.myAllVideoBrowser.util.CookieUtils
 import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
-import com.myAllVideoBrowser.util.downloaders.DownloadTaskLogger
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
@@ -23,18 +21,12 @@ import com.myAllVideoBrowser.util.media.FormatCodecEvidence
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.YoutubeDLResponse
-import io.reactivex.rxjava3.core.Observable
-import io.reactivex.rxjava3.disposables.Disposable
-import io.reactivex.rxjava3.schedulers.Schedulers
 import java.io.File
-import java.util.Date
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 
 internal fun dispatchYoutubeDlInitializationTerminalCommit(
     terminalEffectsAvailable: Boolean,
@@ -60,97 +52,68 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
     }
 
     private lateinit var tmpFile: File
-    private var isLiveCounter: Int = 0
-    private var isDownloadOk: Boolean = false
-    private var isDownloadJustStarted: Boolean = false
-    private var monitorProcessDisposable: Disposable? = null
-    private var progressCached = 0
-    private var downloadJobDisposable: Disposable? = null
     private var cookieFile: File? = null
-    private var lastTmpDirSize = 0L
     private var taskId = ""
     private var executionToken = ""
+    @Volatile
     private var executionKey = ""
     private lateinit var executionResources: YoutubeDlExecutionResources
     private lateinit var finalizationCoordinator: YoutubeDlFinalizationCoordinator
     private lateinit var terminalEffects: YoutubeDlTerminalEffects
-    private var workerContinuation: CancellableContinuation<Result>? = null
-    private val continuationCompleted = AtomicBoolean(false)
-
     @Volatile
     var time = 0L
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        try {
-            suspendCancellableCoroutine<Result> { continuation ->
-                workerContinuation = continuation
-                continuation.invokeOnCancellation { onWorkCancelled() }
-                try {
-                    bindExecutionInput()
-                    executionResources = YoutubeDlExecutionResources(fileUtil)
-                    val publisher = YoutubeDlMediaPublisher(
-                        applicationContext,
-                        fileUtil,
-                        downloadTaskLogger
-                    ).apply { bindTask(taskId) }
-                    finalizationCoordinator = YoutubeDlFinalizationCoordinator(
-                        progressRepository,
-                        publisher
-                    )
-                    terminalEffects = YoutubeDlTerminalEffects(
-                        applicationContext as DLApplication,
-                        progressRepository,
-                        notificationsHelper,
-                        downloadQueueManager,
-                        downloadTaskLogger
-                    )
-                    val action = inputData.getString(GenericDownloader.Constants.ACTION_KEY)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: throw IllegalArgumentException("yt-dlp action is missing")
-                    if (!restoreExecution(action)) {
-                        completeWorker(Result.success())
-                        return@suspendCancellableCoroutine
-                    }
-                    handleAction(
-                        action,
-                        getTaskFromInput(),
-                        emptyMap(),
-                        inputData.getBoolean(GenericDownloader.Constants.IS_FILE_REMOVE_KEY, false)
-                    )
-                } catch (error: Throwable) {
-                    handleInitializationFailure(error)
-                }
-            }
-        } finally {
-            try {
-                releaseExecution()
-            } finally {
-                afterDone()
-            }
+    override suspend fun executeAction() {
+        bindExecutionInput()
+        val action = inputData.getString(GenericDownloader.Constants.ACTION_KEY)
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("yt-dlp action is missing")
+        if (!restoreExecution(action)) {
+            completeWork(Result.success())
+            return
         }
+        executionResources = YoutubeDlExecutionResources(fileUtil)
+        val publisher = YoutubeDlMediaPublisher(
+            applicationContext,
+            fileUtil,
+            downloadTaskLogger
+        ).apply { bindTask(taskId) }
+        finalizationCoordinator = YoutubeDlFinalizationCoordinator(
+            progressRepository,
+            publisher
+        )
+        terminalEffects = YoutubeDlTerminalEffects(
+            applicationContext as DLApplication,
+            progressRepository,
+            notificationsHelper,
+            downloadQueueManager,
+            downloadTaskLogger
+        )
+        currentCoroutineContext().ensureActive()
+        handleAction(
+            action,
+            getTaskFromInput(),
+            emptyMap(),
+            inputData.getBoolean(GenericDownloader.Constants.IS_FILE_REMOVE_KEY, false)
+        )
     }
 
     override fun afterDone() {
-        monitorProcessDisposable?.dispose()
-        monitorProcessDisposable = null
-        downloadJobDisposable?.dispose()
-        downloadJobDisposable = null
-        CookieUtils.deleteTemporaryCookieFile(cookieFile)
+        cookieFile?.let { CookieUtils.deleteTemporaryCookieFile(it) }
         cookieFile = null
     }
 
+    private val process = YoutubeDlProcessExecution()
+
     override fun onWorkCancelled() {
-        destroyExecutionProcess()
-        monitorProcessDisposable?.dispose()
-        downloadJobDisposable?.dispose()
-        CookieUtils.deleteTemporaryCookieFile(cookieFile)
+        process.stopActive(::destroyExecutionProcess)
     }
 
-    override fun handleAction(
+    override suspend fun handleAction(
         action: String, task: VideoTaskItem, headers: Map<String, String>, isFileRemove: Boolean
     ) {
         if (currentExecutionFor(action) == null) {
-            completeWorker(Result.success())
+            completeWork(Result.success())
             return
         }
         when (action) {
@@ -177,11 +140,10 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
         finalizeCandidate(source?.absolutePath.orEmpty(), target.absolutePath)
     }
 
-    @SuppressLint("CheckResult")
-    private fun startDownload(
+    private suspend fun startDownload(
         task: VideoTaskItem, isContinue: Boolean = false
     ) {
-        downloadTaskLogger.info(taskId, "yt-dlp execution started for ${task.fileName}")
+        downloadTaskLogger.info(taskId, "yt-dlp execution started")
         val payload = restoredPayload
         val vFormat = if (payload == null) deserializeVideoFormat()
             else requireNotNull(payload.selection).format()
@@ -209,20 +171,19 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
             line = LineInfo(taskId, 0.0, 0.0, sourceLine = "Starting..."),
             task
         )) {
-            completeWorker(Result.success())
+            completeWork(Result.success())
             return
         }
         showProgress(taskId, taskTitle, 0, "Starting...", tmpFile)
-        monitorDownloadProcess(taskId, task)
 
         if (!fileUtil.isFreeSpaceAvailable()) {
             commitActiveError("Not enough space")
             return
         }
-        startDownloadProcess(url, request, task, taskId)
+        startDownloadProcess(request, task, taskId)
     }
 
-    private fun resumeDownload(task: VideoTaskItem) {
+    private suspend fun resumeDownload(task: VideoTaskItem) {
         startDownload(task, true)
     }
 
@@ -237,7 +198,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
         val committed = progressRepository.commitYtDlpPause(taskId, executionToken, infoLine)
         checkAffectedRows(committed, "commit pause")
         if (committed == 1) applyTerminalEffects(VideoTaskState.PAUSE)
-        completeWorker(Result.success())
+        completeWork(Result.success())
     }
 
     private fun cancelDownload(removeFileFromWorkData: Boolean) {
@@ -259,81 +220,67 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
                 if (removePartial) executionResources.deleteExecution(taskId, executionKey)
             }
         }
-        completeWorker(Result.success())
+        completeWork(Result.success())
     }
 
-    @SuppressLint("CheckResult")
-    private fun startDownloadProcess(
-        url: String,
-        request: YoutubeDLRequest,
-        task: VideoTaskItem,
-        taskId: String,
+    private suspend fun startDownloadProcess(
+        request: YoutubeDLRequest, task: VideoTaskItem, taskId: String
     ) {
-        downloadJobDisposable?.dispose()
-        downloadJobDisposable = Observable.fromCallable<YoutubeDLResponse> {
-            YoutubeDL.getInstance().execute(request, executionKey) { pr, _, line ->
-                if (line.contains("[download] Destination:")) {
-                    isDownloadJustStarted = true
-                }
-                if (line.contains(Regex("""\[download] {3}\d+"""))) {
-                    isDownloadOk = true
-                }
-
-                val lineInfo: LineInfo? = try {
-                    parseInfoFromLine(line)
-                } catch (e: Throwable) {
-                    null
-                }
-
-                progressCached = pr.toInt()
-
-                if (!continuationCompleted.get()) {
-
-                    val totalBytes = (lineInfo?.total ?: 0).toLong()
-
-                    val downloadBytes = (totalBytes * (pr / 100.0)).toLong()
-                    val downloadBytesFixed = if (downloadBytes > 0) {
-                        downloadBytes
-                    } else {
-                        0
+        val progress = YoutubeDlProgressMonitor()
+        val monitorTask = task.clone()
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val response = try {
+            process.execute(
+                key = executionKey,
+                monitor = { monitorDownloadProcess(taskId, monitorTask, progress) }
+            ) {
+                YoutubeDL.getInstance().execute(request, executionKey) progressLine@{ pr, _, line ->
+                    if (!context.isActive || getDone()) return@progressLine
+                    progress.output(line, pr.toInt())
+                    val lineInfo = try {
+                        parseInfoFromLine(line)
+                    } catch (error: Exception) {
+                        AppLogger.w("yt-dlp progress parse failed error=${error.javaClass.simpleName}")
+                        null
                     }
-                    task.also {
-                        it.percent = pr
-                        it.totalSize = totalBytes
-                        it.downloadSize = downloadBytesFixed
-                        it.taskState = VideoTaskState.DOWNLOADING
+                    val total = (lineInfo?.total ?: 0).toLong()
+                    val downloaded = (total * (pr / 100.0)).toLong().coerceAtLeast(0)
+                    val sample = task.clone().apply {
+                        percent = pr
+                        totalSize = total
+                        downloadSize = downloaded
+                        taskState = VideoTaskState.DOWNLOADING
                     }
-
-                    if (saveProgress(taskId, lineInfo, task)) {
+                    if (saveProgress(taskId, lineInfo, sample)) {
                         showProgress(
-                            taskId,
-                            task.title.orEmpty().ifBlank { task.fileName.orEmpty() },
-                            pr.toInt(),
-                            line,
-                            tmpFile
+                            taskId, task.title.orEmpty().ifBlank { task.fileName.orEmpty() },
+                            pr.toInt(), line, tmpFile
                         )
                     }
-
-                    if (Date().time - time > UPDATE_INTERVAL) {
-                        time = Date().time
+                    val now = System.currentTimeMillis()
+                    if (now - time > UPDATE_INTERVAL) {
+                        time = now
                         if (!fileUtil.isFreeSpaceAvailable()) {
                             destroyExecutionProcess()
-                            commitActiveError("Not enough space")
-                            return@execute
+                            if (context.isActive && !getDone()) commitActiveError("Not enough space")
                         }
                     }
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!getDone()) handleExecutionError(error, task)
+            return
         }
-            .subscribeOn(Schedulers.io())
-            .subscribe(
-                { response -> handleDownloadResponse(response) },
-                { error -> handleExecutionError(error, task) }
-            )
+        currentCoroutineContext().ensureActive()
+        if (!getDone()) handleDownloadResponse(response)
     }
 
     private fun handleDownloadResponse(response: YoutubeDLResponse) {
-        if (continuationCompleted.get()) return
+        if (getDone()) return
         if (response.exitCode != 0) {
             commitActiveError("yt-dlp exited with code ${response.exitCode}")
             return
@@ -406,65 +353,53 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
             .forEach { (name, value) -> request.addOption("--add-header", "$name:$value") }
     }
 
-    @SuppressLint("CheckResult")
-    private fun monitorDownloadProcess(taskId: String, task: VideoTaskItem) {
-        monitorProcessDisposable =
-            Observable.interval(0, 1, TimeUnit.SECONDS).subscribeOn(Schedulers.io())
-                .map { FileUtil.calculateFolderSize(tmpFile) }.onErrorReturn { -1 }
-                .subscribe { folderSize ->
-                    if (!continuationCompleted.get() && folderSize > 0 && folderSize != lastTmpDirSize) {
-                        val downloadedTmpFolderSize =
-                            FileUtil.getFileSizeReadable(folderSize.toDouble())
-                        lastTmpDirSize = folderSize
-
-                        if (progressCached > 0) {
-                            isDownloadOk = true
-                            monitorProcessDisposable?.dispose()
-                            return@subscribe
-                        }
-
-                        if (isDownloadJustStarted && !isDownloadOk) {
-                            ++isLiveCounter
-                            if (isLiveCounter > 2) {
-                                isLiveCounter = 3
-
-                                val downloaded = lastTmpDirSize
-                                val saved = saveProgress(
-                                    taskId, LineInfo(
-                                        "LIVE",
-                                        downloaded.toDouble(),
-                                        downloaded.toDouble(),
-                                        sourceLine = "Downloading live stream...downloaded: $downloadedTmpFolderSize, press stop and save, to stop downloading and save downloaded at any time...!"
-                                    ), task.also { item ->
-                                        item.taskState = VideoTaskState.DOWNLOADING
-                                        item.lineInfo = downloadedTmpFolderSize
-                                        item.downloadSize = downloaded
-                                        item.totalSize = downloaded
-                                    })
-                                if (saved) {
-                                    showProgress(
-                                        taskId,
-                                        task.title.orEmpty().ifBlank { task.fileName.orEmpty() },
-                                        99,
-                                        "Downloading Live Stream... $downloadedTmpFolderSize",
-                                        tmpFile
-                                    )
-                                }
-                            }
-                        }
+    private suspend fun monitorDownloadProcess(
+        taskId: String, task: VideoTaskItem, progress: YoutubeDlProgressMonitor
+    ) {
+        while (currentCoroutineContext().isActive && !getDone()) {
+            val size = try {
+                FileUtil.calculateFolderSize(tmpFile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppLogger.w("yt-dlp directory probe failed error=${error.javaClass.simpleName}")
+                return
+            }
+            currentCoroutineContext().ensureActive()
+            when (progress.sample(size)) {
+                YoutubeDlProgressMonitor.Sample.STOP -> return
+                YoutubeDlProgressMonitor.Sample.WAIT -> Unit
+                YoutubeDlProgressMonitor.Sample.LIVE -> {
+                    val display = FileUtil.getFileSizeReadable(size.toDouble())
+                    val line = LineInfo(
+                        "LIVE", size.toDouble(), size.toDouble(),
+                        sourceLine = "Downloading live stream...downloaded: $display, press stop and save, to stop downloading and save downloaded at any time...!"
+                    )
+                    task.taskState = VideoTaskState.DOWNLOADING
+                    task.lineInfo = display
+                    task.downloadSize = size
+                    task.totalSize = size
+                    if (saveProgress(taskId, line, task)) {
+                        showProgress(
+                            taskId, task.title.orEmpty().ifBlank { task.fileName.orEmpty() },
+                            99, "Downloading Live Stream... $display", tmpFile
+                        )
                     }
                 }
+            }
+            delay(UPDATE_INTERVAL.toLong())
+        }
     }
 
     private fun handleExecutionError(throwable: Throwable, task: VideoTaskItem) {
         downloadTaskLogger.error(
             taskId,
-            "yt-dlp process failed for ${task.fileName.orEmpty()}",
+            "yt-dlp process failed",
             throwable
         )
         val current = progressRepository.getProgressInfoById(taskId)
         if (current == null || current.executionToken != executionToken) {
-            completeWorker(Result.success())
+            completeWork(Result.success())
             return
         }
         when {
@@ -474,7 +409,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
             current.downloadStatus == VideoTaskState.CANCELING ->
                 commitCanceled(current.removePartialOnCancel)
             current.downloadStatus == VideoTaskState.FINALIZING -> recoverFinalization()
-            current.downloadStatus.isStableState() -> completeWorker(Result.success())
+            current.downloadStatus.isStableState() -> completeWork(Result.success())
             throwable is YoutubeDL.CanceledException ->
                 commitActiveError("yt-dlp process stopped unexpectedly")
             else -> commitActiveError(throwable.message ?: "yt-dlp download failed")
@@ -579,17 +514,16 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
     }
 
 
-    @SuppressLint("CheckResult")
     override fun finishWork(item: VideoTaskItem?) {
         val failed = item?.taskState == VideoTaskState.ERROR ||
             item?.taskState == VideoTaskState.ENOSPC
-        completeWorker(if (failed) Result.failure() else Result.success())
+        completeWork(if (failed) Result.failure() else Result.success())
     }
 
     private fun saveProgress(
         taskId: String, line: LineInfo? = null, task: VideoTaskItem
     ): Boolean {
-        if (continuationCompleted.get()) return false
+        if (getDone()) return false
         val writer = execution?.takeIf { it.id == taskId } ?: return false
         return writer.checkpoint(
             downloaded = task.downloadSize.takeIf { it > 0L },
@@ -651,7 +585,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
     private fun recoverFinalization() {
         val current = progressRepository.getProgressInfoById(taskId)
         if (current == null || current.executionToken != executionToken) {
-            completeWorker(Result.success())
+            completeWork(Result.success())
             return
         }
         handleFinalizationResult(finalizationCoordinator.recover(current))
@@ -671,7 +605,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
 
     private fun handleFinalizationResult(result: YoutubeDlFinalizationCoordinator.Result) {
         when (result) {
-            YoutubeDlFinalizationCoordinator.Result.NotOwner -> completeWorker(Result.success())
+            YoutubeDlFinalizationCoordinator.Result.NotOwner -> completeWork(Result.success())
             is YoutubeDlFinalizationCoordinator.Result.Committed -> {
                 applyTerminalEffects(
                     result.status,
@@ -682,7 +616,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
                         executionResources.deleteExecution(taskId, executionKey)
                     }
                 }
-                completeWorker(
+                completeWork(
                     if (result.status == VideoTaskState.SUCCESS) Result.success()
                     else Result.failure()
                 )
@@ -702,9 +636,9 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
         checkAffectedRows(committed, "commit error")
         if (committed == 1) {
             applyTerminalEffects(VideoTaskState.ERROR, error)
-            completeWorker(Result.failure())
+            completeWork(Result.failure())
         } else {
-            completeWorker(Result.success())
+            completeWork(Result.success())
         }
     }
 
@@ -716,12 +650,12 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
         )
     }
 
-    private fun destroyExecutionProcess() {
-        if (executionKey.isBlank()) return
+    private fun destroyExecutionProcess(key: String = executionKey) {
+        if (key.isBlank()) return
         try {
-            YoutubeDL.getInstance().destroyProcessById(executionKey)
+            YoutubeDL.getInstance().destroyProcessById(key)
         } catch (error: Throwable) {
-            AppLogger.e("Failed to stop yt-dlp execution $executionKey", error)
+            AppLogger.e("yt-dlp stop failed error=${error.javaClass.simpleName}")
         }
     }
 
@@ -734,21 +668,21 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
         try {
             terminalEffects.apply(taskId, executionToken, status, error, outputPath, cleanup)
         } catch (effectError: Throwable) {
-            AppLogger.e("yt-dlp terminal effects failed for $taskId", effectError)
+            AppLogger.e("yt-dlp terminal effects failed for $taskId error=${effectError.javaClass.simpleName}")
             try {
                 downloadQueueManager.onYtDlpTerminal()
             } catch (scheduleError: Throwable) {
-                AppLogger.e("yt-dlp fallback queue scheduling failed for $taskId", scheduleError)
+                AppLogger.e("yt-dlp fallback queue scheduling failed for $taskId error=${scheduleError.javaClass.simpleName}")
             }
         }
     }
 
-    private fun handleInitializationFailure(error: Throwable) {
+    internal override fun initializationFailed(error: Throwable) {
         AppLogger.e("yt-dlp worker initialization failed for $taskId error=${error.javaClass.simpleName}")
         try {
             val action = inputData.getString(GenericDownloader.Constants.ACTION_KEY).orEmpty()
             if (taskId.isBlank() || executionToken.isBlank()) {
-                completeWorker(Result.failure())
+                completeWork(Result.failure())
                 return
             }
             val message = cleanError(error.message ?: "yt-dlp worker initialization failed")
@@ -767,7 +701,7 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
                     },
                     advanceQueue = ::advanceQueueAfterInitializationFailure
                 )
-                completeWorker(Result.failure())
+                completeWork(Result.failure())
                 return
             }
 
@@ -776,17 +710,17 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
                 current.executionToken != executionToken ||
                 current.downloadStatus.isStableState()
             ) {
-                completeWorker(Result.success())
+                completeWork(Result.success())
                 return
             }
             val controlAction = action == GenericDownloader.DownloaderActions.PAUSE ||
                 action == GenericDownloader.DownloaderActions.CANCEL ||
                 action == GenericDownloader.DownloaderActions.STOP_SAVE_ACTION ||
                 action == GenericDownloader.DownloaderActions.RECOVER_FINALIZATION
-            completeWorker(if (controlAction) Result.retry() else Result.failure())
+            completeWork(if (controlAction) Result.retry() else Result.failure())
         } catch (commitError: Throwable) {
-            AppLogger.e("Failed to persist yt-dlp initialization error for $taskId", commitError)
-            completeWorker(Result.failure())
+            AppLogger.e("Failed to persist yt-dlp initialization error for $taskId error=${commitError.javaClass.simpleName}")
+            completeWork(Result.failure())
         }
     }
 
@@ -795,8 +729,8 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
             downloadQueueManager.onYtDlpTerminal()
         } catch (scheduleError: Throwable) {
             AppLogger.e(
-                "Failed to advance queue after yt-dlp initialization error for $taskId",
-                scheduleError
+                "Failed to advance queue after yt-dlp initialization error for $taskId " +
+                    "error=${scheduleError.javaClass.simpleName}"
             )
         }
     }
@@ -807,12 +741,6 @@ class YoutubeDlDownloaderWorker(appContext: Context, workerParams: WorkerParamet
 
     private fun checkAffectedRows(rows: Int, operation: String) {
         check(rows in 0..1) { "yt-dlp $operation updated $rows rows" }
-    }
-
-    private fun completeWorker(result: Result) {
-        if (!continuationCompleted.compareAndSet(false, true)) return
-        setDone()
-        workerContinuation?.takeIf { it.isActive }?.resume(result)
     }
 
     private fun Int.isActiveYtDlpState(): Boolean {
