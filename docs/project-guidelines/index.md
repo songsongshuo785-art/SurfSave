@@ -11,6 +11,7 @@
 5. `download-queue.md`（涉及下载任务、队列、通知、日志、历史去重时必读）
 6. `quality-guidelines.md`
 7. `data-migration.md`（涉及 applicationId、目录改名、导入导出或用户数据迁移时必读）
+8. [原生构建与依赖方向](native-build-and-boundaries.md)（构建、发布契约、原生制品或跨层重构时必读）
 
 ## 写入原则
 

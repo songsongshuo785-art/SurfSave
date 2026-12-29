@@ -100,7 +100,8 @@ targetSdk = "36"
 jvmToolchain = "21"
 
 # Go
-goVersion = "1.25.0"
+goVersion = "1.25.7"
+xrayRevision = "d783dc8ea75afa0ff8fc9dcd51a426a9a67f6a70"
 
 [libraries]
 # Android and Gradle

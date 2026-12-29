@@ -278,8 +278,10 @@ android {
     // Source Sets
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir("src/main/jniLibs")
-            jniLibs.srcDir(layout.buildDirectory.dir("generated/contentblock/jniLibs"))
+            // Replace the default source root so a generated library can never shadow a tracked one.
+            val goJni: Any = if (skipGoBuild) file("src/main/jniLibs")
+                else layout.buildDirectory.dir("generated/go/jniLibs")
+            jniLibs.setSrcDirs(listOf(goJni, layout.buildDirectory.dir("generated/contentblock/jniLibs")))
             assets.srcDir(layout.buildDirectory.dir("generated/contentblock/assets"))
         }
     }
@@ -535,35 +537,6 @@ tasks.named("coveralls") {
 // =========================================================================
 val execOps = project.serviceOf<ExecOperations>()
 
-// V2Ray Repository Configuration
-val v2rayRepo = "https://github.com/2dust/AndroidLibXrayLite.git"
-val v2rayCommit = "d783dc8ea75afa0ff8fc9dcd51a426a9a67f6a70"
-val buildDirV2ray = file("${project.rootDir}/build/v2ray")
-
-// Go Executable Detection
-val goExecutable = run {
-    val envOverride = System.getenv("GO_EXECUTABLE")
-    if (envOverride != null && file(envOverride).exists()) return@run envOverride
-
-    val propOverride = project.findProperty("GO_EXECUTABLE")?.toString()
-    if (propOverride != null && file(propOverride).exists()) return@run propOverride
-
-    val candidates = listOf(
-        "/opt/homebrew/bin/go",
-        "/usr/local/go/bin/go",
-        "/usr/local/bin/go",
-        "/usr/bin/go"
-    )
-    candidates.find { file(it).exists() } ?: "go"
-}
-
-// Git Executable Detection
-val gitExecutable = if (file("/usr/bin/git").exists()) "/usr/bin/git" else "git"
-val goProxy = (project.findProperty("GO_PROXY")?.toString()
-    ?: System.getenv("GO_PROXY")
-    ?: System.getenv("GOPROXY"))
-    ?: "https://goproxy.cn,https://proxy.golang.org,direct"
-
 // =========================================================================
 // NDK PATH DETECTION & VALIDATION
 // =========================================================================
@@ -583,7 +556,7 @@ fun findNdkPath(): String {
         if (sdkDir != null) {
             val sideBySideNdk = file("${sdkDir}/ndk/${libs.versions.ndk.get()}")
             if (sideBySideNdk.exists()) {
-                println("鉁?Found NDK path from sdk.dir and ndkVersion: ${sideBySideNdk.absolutePath}")
+                println("Found NDK path from sdk.dir and ndkVersion: ${sideBySideNdk.absolutePath}")
                 return sideBySideNdk.absolutePath
             }
         }
@@ -622,22 +595,23 @@ fun validateNdkPath(ndkPath: String): String {
     return ndkPrebuiltFolder
 }
 
-// =========================================================================
-// ARCHITECTURE CONFIGURATIONS
-// =========================================================================
-
-data class ArchConfig(
-    val abi: String,
-    val goArch: String,
-    val target: String
-)
-
-val archConfigs = listOf(
-    ArchConfig("arm64-v8a", "arm64", "aarch64-linux-android"),
-    ArchConfig("armeabi-v7a", "arm", "armv7a-linux-androideabi"),
-    ArchConfig("x86_64", "amd64", "x86_64-linux-android"),
-    ArchConfig("x86", "386", "i686-linux-android")
-)
+extra["surfSaveSkipGo"] = skipGoBuild
+extra["surfSaveGoVersion"] = "go" + libs.versions.goVersion.get()
+extra["surfSaveXrayRevision"] = libs.versions.xrayRevision.get()
+extra["surfSaveNdkVersion"] = libs.versions.ndk.get()
+val nativeToolchainBin = objects.directoryProperty().apply {
+    set(layout.dir(providers.provider {
+        val ndk = findNdkPath()
+        val revision = Properties().apply {
+            File("$ndk/source.properties").reader(Charsets.UTF_8).use { load(it) }
+        }.getProperty("Pkg.Revision")
+        check(revision == libs.versions.ndk.get()) { "Expected NDK ${libs.versions.ndk.get()}, found $revision" }
+        File("$ndk/toolchains/llvm/prebuilt/${validateNdkPath(ndk)}/bin")
+    }))
+    finalizeValueOnRead()
+}
+extra["surfSaveNdkBin"] = nativeToolchainBin
+apply(from = rootProject.file("gradle/go-native.gradle.kts"))
 
 // =========================================================================
 // RUST CONTENT BLOCKING ENGINE (adblock-rust JNI)
@@ -705,9 +679,7 @@ val buildRustContentBlock = tasks.register("buildRustContentBlock") {
     outputs.dir(rustGeneratedJniDir)
 
     doLast {
-        val ndkPath = findNdkPath().replace("\\", "/")
-        val prebuiltFolder = validateNdkPath(ndkPath)
-        val toolchainBin = file("$ndkPath/toolchains/llvm/prebuilt/$prebuiltFolder/bin")
+        val toolchainBin = nativeToolchainBin.get().asFile
         val generatedDir = rustGeneratedJniDir.get().asFile
         val cargoTargetDir = rustCargoTargetDir.get().asFile
         val isWindows = System.getProperty("os.name").startsWith("Windows")
@@ -970,353 +942,4 @@ val benchmarkRustContentBlock = tasks.register("benchmarkRustContentBlock") {
 
 verifyRustContentBlock.configure {
     dependsOn(benchmarkRustContentBlock)
-}
-
-// =========================================================================
-// GO BUILD HELPER FUNCTIONS
-// =========================================================================
-
-fun verifyGoExecutable(builderDir: File, executablePath: String) {
-    try {
-        execOps.exec {
-            workingDir(builderDir)
-            commandLine(executablePath, "version")
-        }
-    } catch (e: Exception) {
-        throw GradleException(
-            "✗ Go executable not found or failed to run at: $executablePath\n" +
-            "  Install Go or set:\n" +
-            "  - Environment: GO_EXECUTABLE=/path/to/go\n" +
-            "  - Property: -PGO_EXECUTABLE=/path/to/go\n" +
-            "  Error: ${e.message}"
-        )
-    }
-}
-
-fun createGoModule(builderDir: File) {
-    val goModFile = file("${builderDir}/go.mod")
-    goModFile.writeText(
-        """
-        module builder
-        go 1.25.7
-
-        require (
-	        github.com/xtls/xray-core v1.260123.1-0.20260206094241-12ee51e4bb1d
-	        golang.org/x/mobile v0.0.0-20260204172633-1dceadbbeea3
-        )
-        
-        // grpc fix, should remove in next updates
-        replace google.golang.org/grpc v1.78.0 => google.golang.org/grpc v1.79.3 
-        // grpc fix 
-        """.trimIndent()
-    )
-    file("${builderDir}/go.sum").delete()
-}
-
-fun vendorGoDependencies(builderDir: File, executablePath: String) {
-    val goEnv = mapOf("GOPROXY" to goProxy)
-
-    fun runGoStep(description: String, vararg args: String) {
-        var lastFailure: Exception? = null
-        repeat(3) { attemptIndex ->
-            try {
-                execOps.exec {
-                    workingDir(builderDir)
-                    environment(goEnv)
-                    commandLine(executablePath, *args)
-                }
-                return
-            } catch (e: Exception) {
-                lastFailure = e
-                if (attemptIndex < 2) {
-                    logger.warn("$description failed, retrying (${attemptIndex + 2}/3): ${e.message}")
-                }
-            }
-        }
-
-        throw GradleException("$description failed after 3 attempts.", lastFailure)
-    }
-
-    // Add the replace directive for our local clone
-    runGoStep(
-        "Add local V2Ray replace",
-        "mod",
-        "edit",
-        "-replace=github.com/2dust/AndroidLibXrayLite=../../../../../build/v2ray/src"
-    )
-
-    // Tidy the module
-    runGoStep("Tidy Go module", "mod", "tidy")
-
-    // Create the vendor directory
-    runGoStep("Vendor Go dependencies", "mod", "vendor")
-}
-
-// =========================================================================
-// GO BUILD TASKS
-// =========================================================================
-
-// Task 1: Clone V2Ray source code and checkout specific commit
-tasks.register<DefaultTask>("cloneV2raySource") {
-    group = "Go Setup"
-    description = "Clones V2Ray source and checks out a specific commit."
-
-    val srcDir = file("${buildDirV2ray}/src")
-    outputs.dir(srcDir)
-    onlyIf { !skipGoBuild && !srcDir.resolve(".git").exists() }
-
-    doLast {
-        fun runGitStep(description: String, workingDirectory: File, vararg args: String) {
-            var lastFailure: Exception? = null
-            repeat(3) { attemptIndex ->
-                try {
-                    execOps.exec {
-                        workingDir(workingDirectory)
-                        commandLine(gitExecutable, *args)
-                    }
-                    return
-                } catch (e: Exception) {
-                    lastFailure = e
-                    if (attemptIndex < 2) {
-                        logger.warn("$description failed, retrying (${attemptIndex + 2}/3): ${e.message}")
-                    }
-                }
-            }
-
-            throw GradleException("$description failed after 3 attempts.", lastFailure)
-        }
-
-        println("\n╔════════════════════════════════════════════════════════╗")
-        println("║  CLONING V2RAY REPOSITORY                              ║")
-        println("╚════════════════════════════════════════════════════════╝")
-
-        if (srcDir.exists() && !srcDir.resolve(".git").exists()) {
-            println("→ Removing incomplete V2Ray checkout: ${srcDir.absolutePath}")
-            srcDir.deleteRecursively()
-        }
-
-        // Clone the default branch with a shallow history
-        println("→ Cloning repository with depth=1...")
-        runGitStep(
-            "Clone V2Ray repository",
-            project.rootDir,
-            "clone",
-            "--depth=1",
-            v2rayRepo,
-            srcDir.absolutePath
-        )
-
-        // Fetch the specific commit from the origin
-        println("→ Fetching specific commit: $v2rayCommit...")
-        runGitStep("Fetch V2Ray commit", srcDir, "fetch", "origin", v2rayCommit)
-
-        // Checkout the fetched commit
-        println("→ Checking out commit...")
-        runGitStep("Checkout V2Ray commit", srcDir, "checkout", v2rayCommit)
-        println("✓ V2Ray repository ready\n")
-    }
-}
-
-// Task 2: Prepare Go module and create vendor directory
-tasks.register<DefaultTask>("vendorGoDependencies") {
-    group = "Go Setup"
-    description = "Initializes main go.mod and creates a vendor directory."
-
-    val builderDir = file("src/main/go/builder")
-    val vendorDir = file("${builderDir}/vendor")
-
-    dependsOn(tasks.named("cloneV2raySource"))
-
-    inputs.file("${builderDir}/builder.go")
-    outputs.dir(vendorDir)
-    onlyIf { !skipGoBuild }
-
-    doFirst {
-        println("\n╔════════════════════════════════════════════════════════╗")
-        println("║  VERIFYING GO ENVIRONMENT                              ║")
-        println("╚════════════════════════════════════════════════════════╝")
-
-        val overrideEnv = System.getenv("GO_EXECUTABLE")
-        val overrideProp = project.findProperty("GO_EXECUTABLE")?.toString()
-        val goExecCandidate = overrideEnv ?: overrideProp ?: goExecutable
-
-        println("→ Verifying Go executable: $goExecCandidate...")
-        verifyGoExecutable(builderDir, goExecCandidate)
-        println("✓ Go executable verified\n")
-    }
-
-    doLast {
-        println("\n╔════════════════════════════════════════════════════════╗")
-        println("║  PREPARING GO DEPENDENCIES                             ║")
-        println("╚════════════════════════════════════════════════════════╝")
-
-        val builderDirectory = file("src/main/go/builder")
-        println("→ Creating go.mod...")
-        createGoModule(builderDirectory)
-
-        println("→ Vendoring dependencies...")
-        vendorGoDependencies(builderDirectory, goExecutable)
-        println("✓ Go dependencies ready\n")
-    }
-}
-
-// Task 3: Prepare Go build dependencies
-val prepareGoBuild = tasks.register("prepareGoBuild") {
-    group = "Go Setup"
-    description = "Prepares all dependencies for Go library builds."
-    dependsOn(tasks.named("vendorGoDependencies"))
-    onlyIf { !skipGoBuild }
-}
-
-// Task 4: Aggregate all architecture-specific copy tasks
-val copyAllGoSharedLibs = tasks.register("copyAllGoSharedLibs") {
-    group = "Go Build"
-    description = "Copies Go shared libraries for all architectures to jniLibs."
-    onlyIf { !skipGoBuild }
-}
-
-// =========================================================================
-// GENERATE ARCHITECTURE-SPECIFIC BUILD & COPY TASKS
-// =========================================================================
-
-archConfigs.forEach { arch ->
-    // Build task for current architecture
-    val buildTask = tasks.register<Exec>("buildGoSharedLib_${arch.abi}") {
-        dependsOn(prepareGoBuild)
-        group = "Go Build"
-        description = "Builds Go shared library (${arch.abi})"
-
-        val builderDir = file("src/main/go/builder")
-        val outputDir = file("${layout.buildDirectory.get().asFile}/generated/go_build/${arch.abi}")
-        val outputSO = file("${outputDir}/libgojni.so")
-
-        inputs.dir(builderDir)
-        outputs.file(outputSO)
-        workingDir(builderDir)
-
-        doFirst {
-            println("\n>>> Building Go library for ${arch.abi}...")
-            val ndkPath = findNdkPath().replace("\\", "/")
-            val ndkPrebuiltFolder = validateNdkPath(ndkPath)
-            val apiLevel = 21
-            val toolchainPath = "${ndkPath}/toolchains/llvm/prebuilt/${ndkPrebuiltFolder}"
-            val compiler = "${toolchainPath}/bin/${arch.target}${apiLevel}-clang"
-            val sysroot = "${toolchainPath}/sysroot"
-            if (!file(compiler).exists()) {
-                throw GradleException(
-                    "✗ C compiler for ${arch.abi} not found at: $compiler\n" +
-                    "  Verify NDK installation and configuration."
-                )
-            }
-
-            environment("CGO_ENABLED", "1")
-            environment("GOOS", "android")
-            environment("GOARCH", arch.goArch)
-            environment("CC", compiler)
-            environment("CGO_CFLAGS", "--sysroot=${sysroot}")
-            environment("CGO_LDFLAGS", "--sysroot=${sysroot} -llog -Wl,-z,max-page-size=16384")
-            commandLine(
-                goExecutable, "build",
-                "-mod=vendor",
-                "-buildmode=c-shared",
-                "-trimpath",
-                "-ldflags", "-s -w -buildid=",
-                "-o", outputSO.absolutePath,
-                "."
-            )
-        }
-
-        doLast {
-            println("✓ Built ${arch.abi}")
-        }
-        onlyIf { !skipGoBuild }
-    }
-
-    // Copy task for current architecture
-    val copyTask = tasks.register<Copy>("copyGoSharedLib_${arch.abi}") {
-        dependsOn(buildTask)
-        group = "Go Build"
-        description = "Copies Go library to jniLibs (${arch.abi})"
-
-        from(buildTask.map { it.outputs.files })
-        into("src/main/jniLibs/${arch.abi}")
-
-        doFirst {
-            val sourceFile = buildTask.get().outputs.files.singleFile
-            if (!sourceFile.exists()) {
-                throw InvalidUserDataException(
-                    "✗ Go build failed: ${sourceFile.path} not created for ${arch.abi}"
-                )
-            }
-            println(">>> Copying library to jniLibs (${arch.abi})...")
-        }
-
-        doLast {
-            println("✓ Copied ${arch.abi}")
-        }
-
-        onlyIf { !skipGoBuild }
-    }
-
-    if (!skipGoBuild) {
-        copyAllGoSharedLibs.configure {
-            dependsOn(copyTask)
-        }
-    }
-}
-
-// =========================================================================
-// RESTORE GIT-TRACKED GO LIBS AFTER APK EXPORT
-// =========================================================================
-// copyGoSharedLib_* 把 Go 编译产物写回 src/main/jniLibs（git 跟踪路径），覆盖提交版本。
-// 根因不是 Go 编译非确定性，而是「构建产物写回 git 跟踪源文件」——产物与仓库版本
-// 字节不同即 dirty。这里在 exportDiagnosticApks 之后自动还原，替代手动 git checkout。
-val restoreTrackedGoLibsAfterExport = tasks.register<Exec>("restoreTrackedGoLibsAfterExport") {
-    group = "Go Build"
-    description = "Restores git-tracked libgojni.so overwritten by copyGoSharedLib_* during APK export."
-    val soPaths = archConfigs.map { "src/main/jniLibs/${it.abi}/libgojni.so" }
-    workingDir = projectDir
-    commandLine = listOf("git", "checkout", "--") + soPaths
-    isIgnoreExitValue = false
-    // guard：仅在 git 仓库内执行（源码 zip / 无 git 环境时 finalizer SKIPPED，不拖垮导出）
-    onlyIf { project.rootProject.projectDir.resolve(".git").exists() }
-}
-
-// finalizedBy：exportDiagnosticApks 执行后（无论成败）都还原，确保 jniLibs 干净
-tasks.named("exportDiagnosticApks") {
-    finalizedBy(restoreTrackedGoLibsAfterExport)
-}
-
-// =========================================================================
-// BUILD LIFECYCLE HOOKS
-// =========================================================================
-
-// Hook Go build into Android build lifecycle
-project.afterEvaluate {
-    tasks.named("preBuild") {
-        if (!skipGoBuild) {
-            dependsOn(copyAllGoSharedLibs)
-        } else {
-            doFirst {
-                logger.lifecycle("Skipping Go shared library build because SKIP_GO_BUILD=true.")
-            }
-        }
-    }
-
-    // Add summary task for all Go builds
-    tasks.register("buildAllGoLibraries") {
-        group = "Go Build"
-        description = "Builds and copies all Go shared libraries"
-        if (!skipGoBuild) {
-            dependsOn(copyAllGoSharedLibs)
-        }
-        onlyIf { !skipGoBuild }
-
-        doLast {
-            println("\n╔════════════════════════════════════════════════════════╗")
-            println("║  ✓ ALL GO LIBRARIES BUILT SUCCESSFULLY                 ║")
-            println("║  Ready for Android APK build                           ║")
-            println("╚════════════════════════════════════════════════════════╝\n")
-        }
-    }
 }

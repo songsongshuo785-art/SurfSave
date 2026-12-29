@@ -122,7 +122,7 @@ Each release is split into several APKs by CPU architecture. Pick the one that m
 
 ## Build from source
 
-Prerequisites: JDK 21, Android SDK, NDK `27.3.13750724`, Go (for the Xray proxy library).
+Source builds require JDK 21, Android SDK, NDK `27.3.13750724`, Rust 1.98.0 and Go 1.25.7 (exact for Release). See the [native build guide](docs/native-build.md) for tool selection and offline builds.
 
 ```powershell
 # Fast diagnostic build (skips Go/Xray rebuild)

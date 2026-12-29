@@ -125,7 +125,7 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 
 ## 从源码构建
 
-环境要求：JDK 21、Android SDK、NDK `27.3.13750724`、Go（构建 Xray 代理库）。
+源码构建需要 JDK 21、Android SDK、NDK `27.3.13750724`、Rust 1.98.0 和 Go 1.25.7（正式构建锁定该版本）。工具链选择、预构建库与离线操作见[原生构建指南](docs/native-build.md)。
 
 ```powershell
 # 快速诊断构建（跳过 Go/Xray 重新编译）
