@@ -59,7 +59,9 @@ import com.myAllVideoBrowser.ui.main.base.BaseFragment
 import com.myAllVideoBrowser.util.AppUtil
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.DisplayNameFormatter
+import com.myAllVideoBrowser.util.MediaRequestHeaderInterceptor
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
+import com.myAllVideoBrowser.util.PlaybackRequestContextPolicy
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -84,6 +86,8 @@ class VideoPlayerFragment : BaseFragment() {
         const val VIDEO_FORMAT_ID = "video_format_id"
         const val VIDEO_FORMAT_HEIGHT = "video_format_height"
         const val VIDEO_PAGE_URL = "video_page_url"
+        const val VIDEO_MANIFEST_ENTRY_URL = "video_manifest_entry_url"
+        const val VIDEO_MANIFEST_ENTRY_HEADERS = "video_manifest_entry_headers"
         const val VIDEO_MEDIA_IDENTITY = "video_media_identity"
         const val VIDEO_DETECTED_BY_SUPER_X = "video_detected_by_super_x"
         const val VIDEO_EXTRACTED_AT = "video_extracted_at"
@@ -152,6 +156,8 @@ class VideoPlayerFragment : BaseFragment() {
     private var playbackFormatId = ""
     private var playbackFormatHeight = 0
     private var playbackPageUrl = ""
+    private var playbackManifestEntryUrl = ""
+    private var playbackManifestEntryHeaders: Map<String, String> = emptyMap()
     private var playbackMediaIdentity = ""
     private var playbackSource = ""
     private var playbackDetectedBySuperX = false
@@ -521,15 +527,7 @@ class VideoPlayerFragment : BaseFragment() {
         videoPlayerViewModel =
             ViewModelProvider(this, viewModelFactory)[VideoPlayerViewModel::class.java]
         arguments?.getString(VIDEO_HEADERS)?.let { rawHeaders ->
-            try {
-                val headers =
-                    Json.parseToJsonElement(rawHeaders).jsonObject.mapValues { (_, value) ->
-                        value.toString().removeSurrounding("\"")
-                    }
-                videoPlayerViewModel.videoHeaders.set(headers)
-            } catch (e: Exception) {
-                videoPlayerViewModel.videoHeaders.set(emptyMap())
-            }
+            videoPlayerViewModel.videoHeaders.set(parseHeadersArgument(rawHeaders))
         }
         arguments?.getString(VIDEO_NAME)?.let {
             // Humanized display title (extension/separator cleanup, fallback to raw)
@@ -540,6 +538,10 @@ class VideoPlayerFragment : BaseFragment() {
         playbackFormatId = arguments?.getString(VIDEO_FORMAT_ID).orEmpty()
         playbackFormatHeight = arguments?.getInt(VIDEO_FORMAT_HEIGHT) ?: 0
         playbackPageUrl = arguments?.getString(VIDEO_PAGE_URL).orEmpty()
+        playbackManifestEntryUrl = arguments?.getString(VIDEO_MANIFEST_ENTRY_URL).orEmpty()
+        playbackManifestEntryHeaders = parseHeadersArgument(
+            arguments?.getString(VIDEO_MANIFEST_ENTRY_HEADERS)
+        )
         playbackMediaIdentity = arguments?.getString(VIDEO_MEDIA_IDENTITY).orEmpty()
         playbackSource = arguments?.getString(VIDEO_SOURCE).orEmpty()
         playbackDetectedBySuperX = arguments?.getBoolean(VIDEO_DETECTED_BY_SUPER_X) == true
@@ -578,7 +580,11 @@ class VideoPlayerFragment : BaseFragment() {
         val headers = videoPlayerViewModel.videoHeaders.get() ?: emptyMap()
         currentPlaybackHeaders = headers
 
-        val mediaFactory = createMediaFactory(headers, url.toString().startsWith("http"))
+        val mediaFactory = createMediaFactory(
+            headers,
+            url.toString().startsWith("http"),
+            url.toString()
+        )
 
         trackSelector = DefaultTrackSelector(requireContext())
         player = ExoPlayer.Builder(requireContext())
@@ -786,11 +792,17 @@ class VideoPlayerFragment : BaseFragment() {
 
     private fun createMediaFactory(
         headers: Map<String, String>,
-        isHttp: Boolean
+        isHttp: Boolean,
+        credentialOriginUrl: String = ""
     ): DefaultMediaSourceFactory {
         val dataSourceFactory: DataSource.Factory = if (isHttp) {
-            OkHttpDataSource.Factory(okHttpClient.getProxyOkHttpClient())
-                .setDefaultRequestProperties(headers)
+            val client = okHttpClient.getProxyOkHttpClient()
+                .newBuilder()
+                .addNetworkInterceptor(
+                    MediaRequestHeaderInterceptor(headers, credentialOriginUrl)
+                )
+                .build()
+            OkHttpDataSource.Factory(client)
         } else {
             DefaultDataSource.Factory(requireContext())
         }
@@ -818,44 +830,72 @@ class VideoPlayerFragment : BaseFragment() {
                     "headers=${headers.keys.sorted().joinToString(",").ifBlank { "none" }}"
             )
         }
-        return createMediaFactory(headers, url.toString().startsWith("http"))
-            .createMediaSource(buildMediaItem(url))
+        return createMediaFactory(
+            headers,
+            url.toString().startsWith("http"),
+            url.toString()
+        ).createMediaSource(buildMediaItem(url))
     }
 
+    private fun parseHeadersArgument(rawHeaders: String?): Map<String, String> {
+        if (rawHeaders.isNullOrBlank()) return emptyMap()
+        return try {
+            Json.parseToJsonElement(rawHeaders).jsonObject.mapValues { (_, value) ->
+                value.toString().removeSurrounding("\"")
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    /**
+     * 每次播放会话最多自动刷新一次，避免 401/403 反复重试。
+     * SuperX 只刷新清单入口地址；非 SuperX 仍用来源网页地址重新解析。
+     */
     private fun tryRefreshExpiredRemoteUrl(error: PlaybackException): Boolean {
         val responseCode = findHttpResponseCode(error)
         if (responseCode !in setOf(401, 403) ||
             playbackSource != SOURCE_BROWSER ||
-            playbackPageUrl.isBlank() ||
             refreshAttempted || refreshInProgress
         ) {
             return false
         }
 
+        val refreshPlan = PlaybackRefreshPlanResolver.resolve(
+            playbackDetectedBySuperX,
+            playbackMediaKind
+        )
+        val currentMediaUrl = videoPlayerViewModel.videoUrl.get()?.toString().orEmpty()
+        val refreshTargetUrl = PlaybackRefreshSourceResolver.resolve(
+            plan = refreshPlan,
+            sourcePageUrl = playbackPageUrl,
+            manifestEntryUrl = playbackManifestEntryUrl,
+            mediaUrl = currentMediaUrl
+        )
+        if (refreshTargetUrl == null) {
+            refreshAttempted = true
+            AppLogger.w(
+                "PLAYER_REFRESH: skipped_missing_target kind=$playbackMediaKind " +
+                    "superX=$playbackDetectedBySuperX"
+            )
+            showRefreshFailedDialog()
+            return false
+        }
+
         refreshAttempted = true
         refreshInProgress = true
-        val sourceUrl = playbackPageUrl
-        val sourceCookie = CookieManager.getInstance().getCookie(sourceUrl)
-        val userAgent = currentPlaybackHeaders.entries
-            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-            ?.value
+        AppLogger.d(
+            "PLAYER_REFRESH: start kind=$playbackMediaKind superX=$playbackDetectedBySuperX " +
+                "targetHost=${Uri.parse(refreshTargetUrl).host ?: "unknown"}"
+        )
         val request = runCatching {
-            Request.Builder().url(sourceUrl).get().apply {
-                if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
-                if (!sourceCookie.isNullOrBlank()) header("Cookie", sourceCookie)
-                // 刷新地址仍属媒体请求：保留同一页面来源的 Referer / Origin。
-                currentPlaybackHeaders.entries.forEach { (name, value) ->
-                    if (name.equals("Referer", ignoreCase = true) ||
-                        name.equals("Origin", ignoreCase = true)
-                    ) {
-                        header(name, value)
-                    }
-                }
-            }.build()
+            buildRefreshRequest(refreshPlan, refreshTargetUrl)
         }.getOrNull()
 
         if (request == null) {
             refreshInProgress = false
+            AppLogger.w("PLAYER_REFRESH: request_build_failed")
+            showRefreshFailedDialog()
             return false
         }
 
@@ -863,10 +903,6 @@ class VideoPlayerFragment : BaseFragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             val refreshedFormat = withContext(Dispatchers.IO) {
                 runCatching {
-                    val refreshPlan = PlaybackRefreshPlanResolver.resolve(
-                        playbackDetectedBySuperX,
-                        playbackMediaKind
-                    )
                     val refreshedInfo = if (refreshPlan.useSuperXDetector) {
                         videoRepository.getVideoInfoBySuperXDetector(
                             request,
@@ -892,8 +928,10 @@ class VideoPlayerFragment : BaseFragment() {
             refreshInProgress = false
             val refreshedUrl = refreshedFormat?.url?.takeIf { it.isNotBlank() }
                 ?: refreshedFormat?.manifestUrl?.takeIf { it.isNotBlank() }
-            if (refreshedFormat == null || refreshedUrl == null || !isAdded) {
-                showPlaybackError(error)
+            if (!isAdded) return@launch
+            if (refreshedFormat == null || refreshedUrl == null) {
+                AppLogger.w("PLAYER_REFRESH: failed_to_resolve_format")
+                showRefreshFailedDialog()
                 return@launch
             }
 
@@ -901,13 +939,22 @@ class VideoPlayerFragment : BaseFragment() {
             playbackFormatId = refreshedFormat.formatId.orEmpty()
             playbackFormatHeight = refreshedFormat.height
             playbackExtractedAt = System.currentTimeMillis()
-            val freshCookie = CookieManager.getInstance().getCookie(refreshedUrl)
-            currentPlaybackHeaders = MediaRequestHeaderPolicy.forPlayback(
-                refreshedFormat.httpHeaders.orEmpty(),
-                freshCookie,
-                refreshedFormat.sourcePageUrl,
-                refreshedUrl
+            val headerGroups = PlaybackRequestContextPolicy.resolveHeaderGroups(
+                format = refreshedFormat,
+                originalUrl = playbackPageUrl,
+                detectedBySuperX = refreshPlan.useSuperXDetector,
+                mediaUrl = refreshedUrl,
+                freshCookie = { url -> CookieManager.getInstance().getCookie(url) }
             )
+            val refreshedPageUrl = headerGroups.sourcePageUrl.ifBlank { playbackPageUrl }
+            if (refreshedPageUrl.isNotBlank()) {
+                playbackPageUrl = refreshedPageUrl
+            }
+            if (refreshPlan.useSuperXDetector) {
+                playbackManifestEntryUrl = headerGroups.manifestEntryUrl
+                playbackManifestEntryHeaders = headerGroups.manifestEntryHeaders
+            }
+            currentPlaybackHeaders = headerGroups.mediaHeaders
             val refreshedUri = Uri.parse(refreshedUrl)
             videoPlayerViewModel.videoUrl.set(refreshedUri)
             videoPlayerViewModel.videoHeaders.set(currentPlaybackHeaders)
@@ -934,6 +981,46 @@ class VideoPlayerFragment : BaseFragment() {
             )
         }
         return true
+    }
+
+    private fun buildRefreshRequest(plan: PlaybackRefreshPlan, targetUrl: String): Request? {
+        if (plan.useSuperXDetector) {
+            val entryCookie = CookieManager.getInstance().getCookie(targetUrl)
+            val entryHeaders = MediaRequestHeaderPolicy.forPlayback(
+                playbackManifestEntryHeaders,
+                entryCookie,
+                playbackPageUrl.takeIf { MediaRequestHeaderPolicy.originOf(it) != null },
+                targetUrl
+            )
+            val scoped = MediaRequestHeaderPolicy.forTarget(
+                entryHeaders,
+                targetUrl,
+                targetUrl
+            )
+            return Request.Builder().url(targetUrl).get().apply {
+                scoped.forEach { (name, value) -> header(name, value) }
+            }.build()
+        }
+
+        val sourceCookie = CookieManager.getInstance().getCookie(targetUrl)
+        val userAgent = currentPlaybackHeaders.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+        return Request.Builder().url(targetUrl).get().apply {
+            if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
+            if (!sourceCookie.isNullOrBlank()) header("Cookie", sourceCookie)
+        }.build()
+    }
+
+    private fun showRefreshFailedDialog() {
+        if (!isAdded || playbackErrorDialogShown) return
+        playbackErrorDialogShown = true
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.player_playback_error_title)
+            .setMessage(R.string.player_error_refresh_failed)
+            .setPositiveButton(android.R.string.ok) { dialog, _ -> dialog.dismiss() }
+            .setOnDismissListener { playbackErrorDialogShown = false }
+            .show()
     }
 
     private fun showPlaybackError(error: PlaybackException) {

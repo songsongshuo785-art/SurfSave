@@ -4,6 +4,7 @@ import com.antonkarpenko.ffmpegkit.FFmpegKit
 import com.antonkarpenko.ffmpegkit.FFmpegSession
 import com.antonkarpenko.ffmpegkit.ReturnCode
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.MediaCodecClassifier
 import com.myAllVideoBrowser.util.downloaders.custom_downloader.CustomFileDownloader
 import com.myAllVideoBrowser.util.downloaders.custom_downloader.DownloadListener
@@ -161,7 +162,7 @@ class MpdDownloader(
 
         videoRep?.initializationUrl?.let { url ->
             val job = launch(dispatcher) {
-                AppLogger.d("MPD: Downloading video init segment from $url")
+                AppLogger.d("MPD: Downloading video init segment host=${DiagnosticLogRedaction.host(url)}")
                 segmentDownloader.download(
                     url,
                     downloadDir.resolve("video_init.m4s"),
@@ -174,7 +175,7 @@ class MpdDownloader(
 
         audioRep?.initializationUrl?.let { url ->
             val job = launch(dispatcher) {
-                AppLogger.d("MPD: Downloading audio init segment from $url")
+                AppLogger.d("MPD: Downloading audio init segment host=${DiagnosticLogRedaction.host(url)}")
                 segmentDownloader.download(
                     url,
                     downloadDir.resolve("audio_init.m4s"),

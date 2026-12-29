@@ -30,6 +30,7 @@ import com.myAllVideoBrowser.ui.main.settings.SettingsViewModel
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.ContextUtils
 import com.myAllVideoBrowser.util.CookieUtils
+import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
 import com.myAllVideoBrowser.util.SingleLiveEvent
 import com.myAllVideoBrowser.util.UserFacingError
 import com.myAllVideoBrowser.util.VideoFormatUi
@@ -203,10 +204,17 @@ open class VideoDetectionTabViewModel @Inject constructor(
         val isM3u8: Boolean,
         val isMpd: Boolean,
         val hlsTitle: String?,
-        val pageGeneration: Long
+        val pageGeneration: Long,
+        val runId: Long = 0L
+    )
+
+    private data class VerifyOutcome(
+        val info: VideoInfo?,
+        val error: Throwable?
     )
 
     private val verifyContextLock = Any()
+    private val verifyRunOwnership = VerifyRunOwnership()
     private val activeVerifyContexts = mutableMapOf<String, VerifyRequestContext>()
     private val pendingVerifyUpgrades = mutableMapOf<String, VerifyRequestContext>()
     private val hasCheckLoadingsM3u8 = ObservableBoolean(false)
@@ -546,38 +554,29 @@ open class VideoDetectionTabViewModel @Inject constructor(
     ) {
         val taskUrl = resourceRequest.url.toString().trim()
         if (taskUrl.isEmpty()) return
+        if (!isRequestSourceCompatibleWithCurrentPage(resourceRequest)) return
 
-        val context = VerifyRequestContext(
-            request = resourceRequest,
-            isM3u8 = isM3u8,
-            isMpd = isMpd,
-            hlsTitle = hlsTitle,
-            pageGeneration = protectedMediaPageTracker.snapshot().generation
-        )
         val mediaHost = resourceRequest.url.host
-
-        val shouldStart = synchronized(verifyContextLock) {
-            if (activeVerifyContexts[taskUrl] == null) {
-                activeVerifyContexts[taskUrl] = context
-                // 新的验证已带着最新上下文启动，旧的待升级记录不再需要。
-                pendingVerifyUpgrades.remove(taskUrl)
-                true
-            } else {
-                false
-            }
-        }
-
-        if (!shouldStart) {
-            // 同一 URL 的验证已在执行：仅当后到请求带来更完整的上下文（例如 WebView 请求头里的
-            // Origin / Cookie）时记录一次升级，在当前任务结束后重验；等价重复上报直接忽略。
+        val pageGeneration = protectedMediaPageTracker.snapshot().generation
+        val runId = verifyRunOwnership.claim(taskUrl)
+        if (runId == null) {
+            // 同一 URL 的验证已在执行：仅当后到请求可以整组替换当前上下文时记录一次升级，
+            // 在当前任务结束后重验；等价、降级或来源冲突的重复上报直接忽略。
+            val incomingContext = VerifyRequestContext(
+                request = resourceRequest,
+                isM3u8 = isM3u8,
+                isMpd = isMpd,
+                hlsTitle = hlsTitle,
+                pageGeneration = pageGeneration
+            )
             synchronized(verifyContextLock) {
                 val active = activeVerifyContexts[taskUrl]
                 if (active != null) {
-                    val upgrade = makeVerifyUpgrade(active, context)
+                    val upgrade = makeVerifyUpgrade(active, incomingContext)
                     if (upgrade == null) {
                         AppLogger.d(
                             "DETECTION_TASK: dedupe_skip mediaHost=$mediaHost " +
-                                "headers=${DetectionRequestContextPolicy.headerNames(resourceRequest.headers)} generation=${context.pageGeneration}"
+                                "headers=${DetectionRequestContextPolicy.headerNames(resourceRequest.headers)} generation=$pageGeneration"
                         )
                     } else {
                         val existingPending = pendingVerifyUpgrades[taskUrl]
@@ -599,10 +598,25 @@ open class VideoDetectionTabViewModel @Inject constructor(
             return
         }
 
+        val context = VerifyRequestContext(
+            request = resourceRequest,
+            isM3u8 = isM3u8,
+            isMpd = isMpd,
+            hlsTitle = hlsTitle,
+            pageGeneration = pageGeneration,
+            runId = runId
+        )
+        synchronized(verifyContextLock) {
+            activeVerifyContexts[taskUrl] = context
+            // 新的验证已带着最新上下文启动，旧的待升级记录不再需要。
+            pendingVerifyUpgrades.remove(taskUrl)
+        }
+
         val registered = verifyVideoLinkJobStorage.tryRegister(taskUrl) { holder ->
             AppLogger.d(
                 "DETECTION_TASK: source=verify registered mediaHost=$mediaHost " +
-                    "headers=${DetectionRequestContextPolicy.headerNames(resourceRequest.headers)} generation=${context.pageGeneration}"
+                    "headers=${DetectionRequestContextPolicy.headerNames(resourceRequest.headers)} " +
+                    "generation=${context.pageGeneration} runId=${context.runId}"
             )
             updateM3u8Loading(resourceRequest.url.toString(), true)
             showDetectionNotice(R.string.detection_status_checking)
@@ -610,60 +624,117 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 setButtonState(DownloadButtonStateLoading())
             }
 
-            io.reactivex.rxjava3.core.Observable.create { emitter ->
-                val info = try {
+            io.reactivex.rxjava3.core.Observable.create<VerifyOutcome> { emitter ->
+                var info: VideoInfo? = null
+                var error: Throwable? = null
+                try {
                     val isUseLegacyDetection = settingsModel.isUseLegacyM3u8Detection.get()
                     if (!isUseLegacyDetection && (isM3u8 || isMpd)) {
-                        videoRepository.getVideoInfoBySuperXDetector(
+                        info = videoRepository.getVideoInfoBySuperXDetector(
                             resourceRequest, isM3u8, isMpd, settingsModel.isCheckOnAudio.get()
                         )
                     } else {
-                        videoRepository.getVideoInfo(
+                        info = videoRepository.getVideoInfo(
                             resourceRequest, false, settingsModel.isCheckOnAudio.get()
                         )
                     }
                 } catch (e: Throwable) {
+                    error = e
                     AppLogger.e("Detection: verify failed mediaHost=${resourceRequest.url.host}", e)
-                    setDetectionError(e)
-                    null
                 }
-                if (info != null) {
-                    emitter.onNext(info)
-                } else {
-                    emitter.onNext(VideoInfo(id = ""))
-                }
+                emitter.onNext(VerifyOutcome(info = info, error = error))
                 emitter.onComplete()
-            }.doOnTerminate {
-                updateM3u8Loading(resourceRequest.url.toString(), false)
-                verifyVideoLinkJobStorage.finish(taskUrl, holder)
-                dispatchPendingVerifyUpgrade(taskUrl, context)
-            }.observeOn(baseSchedulers.mainThread).subscribeOn(baseSchedulers.videoService)
-                .subscribe { info ->
-                    if (info.id.isNotEmpty()) {
-                        if (info.isM3u8 && !hlsTitle.isNullOrEmpty()) {
-                            info.title = hlsTitle
-                        }
-                        pushNewVideoInfoToAll(info)
-                    } else if (info.id.isEmpty()) {
-                        setButtonState(DownloadButtonStateCanNotDownload())
-                    }
+            }
+                .subscribeOn(baseSchedulers.videoService)
+                .observeOn(baseSchedulers.mainThread)
+                .doFinally {
+                    // 取消/完成都走这里：只有当前 runId 仍拥有 taskUrl 时才清理并派发升级，
+                    // 防止被取消的旧任务清掉同一 URL 上后来启动的新任务。
+                    updateM3u8Loading(resourceRequest.url.toString(), false)
+                    verifyVideoLinkJobStorage.finish(taskUrl, holder)
+                    dispatchPendingVerifyUpgrade(taskUrl, context)
                 }
+                .subscribe(
+                    { outcome ->
+                        if (!isVerifyResultPublishable(taskUrl, context)) {
+                            AppLogger.d(
+                                "DETECTION_TASK: stale_result_dropped mediaHost=$mediaHost " +
+                                    "generation=${context.pageGeneration} runId=${context.runId}"
+                            )
+                            return@subscribe
+                        }
+                        when {
+                            outcome.error != null -> setDetectionError(outcome.error)
+                            outcome.info != null && outcome.info.id.isNotEmpty() -> {
+                                val info = outcome.info
+                                if (info.isM3u8 && !hlsTitle.isNullOrEmpty()) {
+                                    info.title = hlsTitle
+                                }
+                                pushNewVideoInfoToAll(info)
+                            }
+                            else -> setButtonState(DownloadButtonStateCanNotDownload())
+                        }
+                    },
+                    { e ->
+                        if (isVerifyResultPublishable(taskUrl, context)) {
+                            setDetectionError(e)
+                        } else {
+                            AppLogger.d(
+                                "DETECTION_TASK: stale_error_dropped mediaHost=$mediaHost " +
+                                    "generation=${context.pageGeneration} runId=${context.runId}"
+                            )
+                        }
+                    }
+                )
         }
 
         if (!registered) {
-            // 理论上不会发生：active 上下文在注册前已唯一占位。清理占位，避免锁死后续检测。
-            synchronized(verifyContextLock) {
-                if (activeVerifyContexts[taskUrl] === context) {
-                    activeVerifyContexts.remove(taskUrl)
+            // 理论上不会发生：active 上下文在注册前已唯一占位。只清理本次自己的占位。
+            if (verifyRunOwnership.releaseIfOwner(taskUrl, context.runId)) {
+                synchronized(verifyContextLock) {
+                    if (activeVerifyContexts[taskUrl]?.runId == context.runId) {
+                        activeVerifyContexts.remove(taskUrl)
+                    }
                 }
             }
         }
     }
 
+    private fun isVerifyResultPublishable(taskUrl: String, context: VerifyRequestContext): Boolean {
+        if (!isCurrentPageGeneration(context.pageGeneration)) return false
+        return verifyRunOwnership.isOwner(taskUrl, context.runId)
+    }
+
+    private fun isRequestSourceCompatibleWithCurrentPage(request: Request): Boolean {
+        val currentOrigin = MediaRequestHeaderPolicy.originOf(
+            protectedMediaPageTracker.snapshot().pageUrl
+        ) ?: return true
+        val requestOrigins = listOfNotNull(
+            DetectionRequestContextPolicy.headerValue(request.headers, "referer")
+                ?.let { MediaRequestHeaderPolicy.originOf(it) },
+            DetectionRequestContextPolicy.headerValue(request.headers, "origin")
+                ?.let { MediaRequestHeaderPolicy.originOf(it) }
+        ).toSet()
+        if (requestOrigins.isNotEmpty() && currentOrigin !in requestOrigins) {
+            AppLogger.d("DETECTION_TASK: source_mismatch_drop mediaHost=${request.url.host}")
+            return false
+        }
+        return true
+    }
+
     private fun dispatchPendingVerifyUpgrade(taskUrl: String, finished: VerifyRequestContext) {
         val retry = synchronized(verifyContextLock) {
+            if (!verifyRunOwnership.releaseIfOwner(taskUrl, finished.runId)) {
+                // 旧任务（含取消订阅或页面切换触发的 doFinally）已不再拥有该 URL，
+                // 不得清理或派发后来启动的新任务。
+                AppLogger.d(
+                    "DETECTION_TASK: cleanup_skip_stale_run mediaHost=${finished.request.url.host} " +
+                        "runId=${finished.runId}"
+                )
+                return@synchronized null
+            }
             val active = activeVerifyContexts[taskUrl]
-            if (active === finished || active == finished) {
+            if (active?.runId == finished.runId) {
                 activeVerifyContexts.remove(taskUrl)
             }
             val pending = pendingVerifyUpgrades.remove(taskUrl) ?: return@synchronized null
@@ -671,8 +742,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 AppLogger.d("DETECTION_TASK: pending_upgrade_drop_stale mediaHost=${pending.request.url.host}")
                 return@synchronized null
             }
-            val upgraded = makeVerifyUpgrade(finished, pending) ?: return@synchronized null
-            upgraded
+            makeVerifyUpgrade(finished, pending)
         } ?: return
 
         if (retry.pageGeneration != protectedMediaPageTracker.snapshot().generation) return
@@ -684,8 +754,8 @@ open class VideoDetectionTabViewModel @Inject constructor(
     }
 
     /**
-     * 返回「当前请求 + 后到请求头（后者覆盖同名项）」的升级上下文；若没有带来更完整的上下文，
-     * 返回 null。只允许同一页面世代、同一媒体 URL；跨页面或跨地址不拼接请求头。
+     * 返回可整组替换当前验证上下文的升级结果；若后到请求不能替换（缺少原认证信息、
+     * 上下文不可比较、凭据变化未经分片验证或来源冲突），返回 null。绝不拼接两个请求的头。
      */
     private fun makeVerifyUpgrade(
         active: VerifyRequestContext,
@@ -705,7 +775,8 @@ open class VideoDetectionTabViewModel @Inject constructor(
             isM3u8 = merged.isM3u8,
             isMpd = merged.isMpd,
             hlsTitle = incoming.hlsTitle?.takeIf { it.isNotBlank() } ?: active.hlsTitle,
-            pageGeneration = active.pageGeneration
+            pageGeneration = active.pageGeneration,
+            runId = active.runId
         )
     }
 
@@ -1248,7 +1319,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
         }.doFinally {
             updateRegularLoading(request.url.toString(), false)
         }.doOnError { e ->
-            AppLogger.e("Detection: regularCheck failed url=$clearedUrl", e)
+            AppLogger.e("Detection: regularCheck failed mediaHost=${clearedUrl.toHttpUrlOrNull()?.host ?: "unknown"}", e)
             setDetectionError(e)
         }.onErrorComplete().subscribeOn(baseSchedulers.io).subscribe()
 
@@ -1262,6 +1333,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
             activeVerifyContexts.clear()
             pendingVerifyUpgrades.clear()
         }
+        verifyRunOwnership.clear()
         verifyVideoLinkJobStorage.cancelAll()
     }
 
@@ -1595,7 +1667,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 return builder
             }
         } catch (e: Throwable) {
-            AppLogger.e("Detection: buildRequest failed url=$url", e)
+            AppLogger.e("Detection: buildRequest failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}", e)
         }
 
         return null
@@ -1699,7 +1771,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 }
             }
         }.onFailure { e ->
-            AppLogger.e("Detection: propagateCheck failed url=$url", e)
+            AppLogger.e("Detection: propagateCheck failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}", e)
             setDetectionError(e, shouldPublish = shouldPublish)
         }
     }
@@ -1775,7 +1847,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                 }
             }
         }.onFailure { error ->
-            AppLogger.e("Detection: unauthorized retry failed url=$url", error)
+            AppLogger.e("Detection: unauthorized retry failed mediaHost=${url.toHttpUrlOrNull()?.host ?: "unknown"}", error)
             setDetectionError(error, shouldPublish = shouldPublish)
         }
     }

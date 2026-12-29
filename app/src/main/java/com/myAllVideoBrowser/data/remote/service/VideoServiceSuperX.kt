@@ -48,7 +48,7 @@ class VideoServiceSuperX(
         return try {
             handlePlaylistUrl(url, isM3u8, isMpd)
         } catch (e: Throwable) {
-            AppLogger.d("PlaylistService Error: Failed to parse manifest. ${e.message}")
+            AppLogger.d("PlaylistService Error: Failed to parse manifest. error=${e.javaClass.simpleName}")
             null
         }
     }
@@ -107,7 +107,7 @@ class VideoServiceSuperX(
             if (playlistContent == null) {
                 AppLogger.w(
                     "PlaylistService: Rejected HLS candidate without #EXTM3U header " +
-                        "at ${responsePayload.finalUrl} " +
+                        "host=${responsePayload.finalUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
                         "(${responsePayload.contentType.ifBlank { "unknown content type" }})"
                 )
                 return null
@@ -469,7 +469,11 @@ class VideoServiceSuperX(
                     as? HlsPlaylistParser.MediaPlaylist
             }
         } catch (e: Exception) {
-            AppLogger.e("Failed to fetch child media playlist: $firstVariantUrl ${e.printStackTrace()}")
+            AppLogger.e(
+                "Failed to fetch child media playlist " +
+                    "host=${firstVariantUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                    "error=${e.javaClass.simpleName}"
+            )
             null
         }
     }

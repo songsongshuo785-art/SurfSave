@@ -1,12 +1,12 @@
 package com.myAllVideoBrowser.util.downloaders.super_x_downloader
 
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.control.FileBasedDownloadController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.EOFException
 import java.io.File
@@ -69,20 +69,32 @@ class SegmentDownloader(
                 throw CancellationException("Download interrupted by user.")
             }
 
+            var preparedHost = "unknown"
+            var preparedHeaders = "none"
+            var preparedOrigin = false
             try {
                 currentCoroutineContext().ensureActive()
                 if (stagingFile.exists() && !stagingFile.delete()) {
                     throw IOException("Unable to clear stale segment staging file: ${stagingFile.absolutePath}")
                 }
                 AppLogger.d(
-                    "$logPrefix: Downloading segment $segmentIdentifier host=${safeHost(segmentUrl)} " +
-                        "(Attempt $attempt/$RETRY_COUNT) origin=${hasOriginHeader()}"
+                    "$logPrefix: Downloading segment $segmentIdentifier " +
+                        "host=${DiagnosticLogRedaction.host(segmentUrl)} (Attempt $attempt/$RETRY_COUNT)"
                 )
                 val bytesCopied = ScopedHttpRequestExecutor.execute(
                     client = client,
                     targetUrl = segmentUrl,
                     headers = headers,
-                    credentialOriginUrl = credentialOriginUrl
+                    credentialOriginUrl = credentialOriginUrl,
+                    onRequestPrepared = { preparedRequest ->
+                        preparedHost = preparedRequest.url.host
+                        preparedHeaders = DiagnosticLogRedaction.headerNames(
+                            preparedRequest.headers.names()
+                        )
+                        preparedOrigin = preparedRequest.headers.names().any {
+                            it.equals("Origin", ignoreCase = true)
+                        }
+                    }
                 ).use { response ->
                     if (!response.isSuccessful) {
                         throw IOException("Failed to download segment $segmentIdentifier. HTTP ${response.code}")
@@ -130,8 +142,9 @@ class SegmentDownloader(
                 lastException = e
                 AppLogger.w(
                     "$logPrefix: Failed to download segment $segmentIdentifier attempt=$attempt " +
-                        "host=${safeHost(segmentUrl)} kind=${classifySegmentFailure(e)} " +
-                        "origin=${hasOriginHeader()} error=${e.javaClass.simpleName}"
+                        "host=${DiagnosticLogRedaction.host(segmentUrl)} preparedHost=$preparedHost " +
+                        "preparedHeaders=$preparedHeaders origin=$preparedOrigin " +
+                        "kind=${classifySegmentFailure(e)} error=${e.javaClass.simpleName}"
                 )
                 deleteStagingFile(stagingFile, e)
 
@@ -146,11 +159,6 @@ class SegmentDownloader(
             lastException
         )
     }
-
-    private fun safeHost(url: String): String = url.toHttpUrlOrNull()?.host ?: "invalid"
-
-    private fun hasOriginHeader(): Boolean =
-        headers.keys.any { it.equals("Origin", ignoreCase = true) }
 
     private fun classifySegmentFailure(error: Exception): String {
         val message = error.message.orEmpty()

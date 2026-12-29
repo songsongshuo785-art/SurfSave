@@ -20,7 +20,8 @@ internal object ScopedHttpRequestExecutor {
         headers: Map<String, String>,
         credentialOriginUrl: String,
         onCallCreated: (Call) -> Unit = {},
-        configure: Request.Builder.() -> Unit = {}
+        configure: Request.Builder.() -> Unit = {},
+        onRequestPrepared: (Request) -> Unit = {}
     ): Response {
         val redirectClient = client.newBuilder()
             .followRedirects(false)
@@ -40,6 +41,7 @@ internal object ScopedHttpRequestExecutor {
                 )
                 .apply(configure)
                 .build()
+            onRequestPrepared(request)
             val call = redirectClient.newCall(request)
             onCallCreated(call)
             val response = call.execute()

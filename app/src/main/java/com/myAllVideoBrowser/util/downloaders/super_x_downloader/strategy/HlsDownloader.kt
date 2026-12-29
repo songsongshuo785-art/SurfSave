@@ -2,6 +2,7 @@ package com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy
 
 import com.antonkarpenko.ffmpegkit.ReturnCode
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.Progress
@@ -70,7 +71,7 @@ class HlsDownloader(
                 val initSegment = (videoSegments.first() as HlsPlaylistParser.UrlMediaSegment).initializationSegment!!
                 val initFile = downloadDir.resolve("init_video.mp4")
                 if (!initFile.exists() || initFile.length() == 0L) {
-                    AppLogger.d("HLS (fMP4): Downloading video init segment from ${initSegment.url}")
+                    AppLogger.d("HLS (fMP4): Downloading video init segment host=${DiagnosticLogRedaction.host(initSegment.url)}")
                     val downloadedBytes = segmentDownloader.download(initSegment.url, initFile, "HLS-Init", 0)
                     hlsTotalBytesDownloaded.addAndGet(downloadedBytes)
                 }
@@ -79,7 +80,7 @@ class HlsDownloader(
                 val initSegment = (audioSegments.first() as HlsPlaylistParser.UrlMediaSegment).initializationSegment!!
                 val initFile = downloadDir.resolve("init_audio.mp4")
                 if (!initFile.exists() || initFile.length() == 0L) {
-                    AppLogger.d("HLS (fMP4): Downloading audio init segment from ${initSegment.url}")
+                    AppLogger.d("HLS (fMP4): Downloading audio init segment host=${DiagnosticLogRedaction.host(initSegment.url)}")
                     val downloadedBytes = segmentDownloader.download(initSegment.url, initFile, "HLS-Init", 1)
                     hlsTotalBytesDownloaded.addAndGet(downloadedBytes)
                 }

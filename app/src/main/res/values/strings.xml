@@ -378,6 +378,7 @@
   <string name="player_playback_error">Playback error</string>
   <string name="player_playback_error_title">Unable to play this video</string>
   <string name="player_error_http_authorization">The media link expired or the server rejected its authorization. Reopen the video details and try again.</string>
+  <string name="player_error_refresh_failed">The media link is still unavailable after refreshing its source. Reload the web page and detect the video again.</string>
   <string name="player_error_manifest">The streaming manifest could not be recognized or is malformed.</string>
   <string name="player_error_decoder">This device does not provide a decoder for the video codec.</string>
   <string name="player_error_drm">This video is DRM-protected and cannot be played by the built-in player.</string>

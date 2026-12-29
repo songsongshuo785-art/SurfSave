@@ -231,6 +231,7 @@
     <string name="player_playback_error">播放出错</string>
     <string name="player_playback_error_title">无法播放此视频</string>
     <string name="player_error_http_authorization">媒体链接已过期，或服务器拒绝了当前授权。请重新打开视频详情后再试。</string>
+    <string name="player_error_refresh_failed">刷新媒体来源后链接仍不可用，请返回网页刷新页面并重新检测视频。</string>
     <string name="player_error_manifest">无法识别流媒体清单，或清单内容已损坏。</string>
     <string name="player_error_decoder">本机没有提供该视频编码所需的解码器。</string>
     <string name="player_error_drm">该视频受 DRM 保护，内置播放器无法播放。</string>

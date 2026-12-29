@@ -127,6 +127,7 @@ import com.myAllVideoBrowser.util.RestoredHistoryFacts
 import com.myAllVideoBrowser.util.AppUtil
 import com.myAllVideoBrowser.util.FileNameCleaner
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
+import com.myAllVideoBrowser.util.PlaybackRequestContextPolicy
 import com.myAllVideoBrowser.util.SiteDataCleaner
 import com.myAllVideoBrowser.util.SiteOrigin
 import com.myAllVideoBrowser.util.VideoFormatUi
@@ -1342,6 +1343,8 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
     private var translationDebounceJob: Job? = null
     private var translationDocumentGeneration = 0L
     private var mediaPageGeneration = 0L
+    /** 最近一次原生页面上下文开始时的 URL；仅由导航生命周期更新，绝不复用地址栏未提交输入。 */
+    private var currentPageContextUrl = ""
     // 站点适配器（KVS flashvars）最近一次成功挂载的（页面世代, 候选 id），用于跳过重复提取。
     private var lastKvsAttachmentGeneration = -1L
     private var lastKvsAttachmentVideoId: String? = null
@@ -2122,30 +2125,35 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             ).show()
             return null
         }
-        val freshCookie = CookieManager.getInstance().getCookie(mediaUrl)
-        val playbackHeaders = if (isForce) {
-            emptyMap()
-        } else {
-            MediaRequestHeaderPolicy.forPlayback(
-                selectedFormat.httpHeaders.orEmpty(),
-                freshCookie,
-                selectedFormat.sourcePageUrl,
-                mediaUrl
-            )
-        }
+        val headerGroups = PlaybackRequestContextPolicy.resolveHeaderGroups(
+            format = selectedFormat,
+            originalUrl = videoInfo.originalUrl,
+            detectedBySuperX = videoInfo.isDetectedBySuperX,
+            mediaUrl = mediaUrl,
+            freshCookie = { url -> CookieManager.getInstance().getCookie(url) },
+            forceEmpty = isForce
+        )
+        val sourcePageUrl = headerGroups.sourcePageUrl
+        val manifestEntryUrl = headerGroups.manifestEntryUrl
+        val manifestEntryHeaders = headerGroups.manifestEntryHeaders
+        val playbackHeaders = headerGroups.mediaHeaders
         AppLogger.d(
             "PLAYBACK_HEADERS: mediaHost=${mediaUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
-                "pageHost=${(selectedFormat.sourcePageUrl ?: videoInfo.originalUrl).toHttpUrlOrNull()?.host ?: "unknown"} " +
-                "headers=${playbackHeaders.keys.sorted().joinToString(",").ifBlank { "none" }}"
+                "entryHost=${manifestEntryUrl.toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "pageHost=${(sourcePageUrl.ifBlank { videoInfo.originalUrl }).toHttpUrlOrNull()?.host ?: "unknown"} " +
+                "headers=${playbackHeaders.keys.sorted().joinToString(",").ifBlank { "none" }} " +
+                "entryHeaders=${manifestEntryHeaders.keys.sorted().joinToString(",").ifBlank { "none" }}"
         )
         return BrowserPlaybackRequest(
             title = videoInfo.title,
             mediaUrl = mediaUrl,
             playbackHeadersJson = JSONObject(playbackHeaders).toString(),
+            manifestEntryUrl = manifestEntryUrl,
+            manifestEntryHeadersJson = JSONObject(manifestEntryHeaders).toString(),
             mediaKind = PlaybackMediaKindResolver.resolve(selectedFormat),
             formatId = selectedFormat.formatId.orEmpty(),
             height = selectedFormat.height,
-            pageUrl = videoInfo.originalUrl,
+            sourcePageUrl = sourcePageUrl,
             mediaIdentity = PlaybackMediaIdentity.fromVideoInfo(videoInfo),
             detectedBySuperX = videoInfo.isDetectedBySuperX,
             extractedAt = System.currentTimeMillis(),
@@ -2168,7 +2176,12 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             )
             putExtra(VideoPlayerFragment.VIDEO_FORMAT_ID, request.formatId)
             putExtra(VideoPlayerFragment.VIDEO_FORMAT_HEIGHT, request.height)
-            putExtra(VideoPlayerFragment.VIDEO_PAGE_URL, request.pageUrl)
+            putExtra(VideoPlayerFragment.VIDEO_PAGE_URL, request.sourcePageUrl)
+            putExtra(VideoPlayerFragment.VIDEO_MANIFEST_ENTRY_URL, request.manifestEntryUrl)
+            putExtra(
+                VideoPlayerFragment.VIDEO_MANIFEST_ENTRY_HEADERS,
+                request.manifestEntryHeadersJson
+            )
             putExtra(VideoPlayerFragment.VIDEO_MEDIA_IDENTITY, request.mediaIdentity)
             putExtra(
                 VideoPlayerFragment.VIDEO_DETECTED_BY_SUPER_X,
@@ -2358,10 +2371,13 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         val title: String,
         val mediaUrl: String,
         val playbackHeadersJson: String,
+        val manifestEntryUrl: String,
+        val manifestEntryHeadersJson: String,
         val mediaKind: PlaybackMediaKind,
         val formatId: String,
         val height: Int,
-        val pageUrl: String,
+        /** 来源网页地址；SuperX 未记录来源页时为空，绝不拿清单地址冒充。 */
+        val sourcePageUrl: String,
         val mediaIdentity: String,
         val detectedBySuperX: Boolean,
         val extractedAt: Long,
@@ -2653,6 +2669,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 // 新文档：面板状态随旧文档失效，由页面侧探针重新建立。
                 resetFilterPanelGuard()
                 mediaPageGeneration = videoDetectionTabViewModel.beginPageContext(pageUrl)
+                currentPageContextUrl = pageUrl
                 onTelegramNavigationStarted(pageUrl)
                 tabManagerProvider.onTabNavigationStarted(tabId, pageUrl)
             },
@@ -3321,19 +3338,17 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         }
 
         if (mediaType == ContentType.IMAGE && kind == "image-scan") {
-            val pageUrl = event.optString("pageUrl", "")
-                .ifBlank { webTab.getWebView()?.url.orEmpty() }
-                .ifBlank { tabViewModel.getTabTextInput().orEmpty() }
+            val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
             val userAgent = webTab.getWebView()?.settings?.userAgentString
                 ?: tabViewModel.userAgent.get()
                 ?: BrowserFragment.MOBILE_USER_AGENT
             val request = BrowserDownloadRequest(
                 url = url,
-                pageUrl = pageUrl,
-                headers = linkedMapOf(
-                    "User-Agent" to userAgent,
-                    "Referer" to pageUrl
-                ).apply {
+                pageUrl = pageUrl.takeIf { it.isNotBlank() },
+                headers = linkedMapOf("User-Agent" to userAgent).apply {
+                    if (pageUrl.isNotBlank()) {
+                        put("Referer", pageUrl)
+                    }
                     CookieManager.getInstance().getCookie(url)
                         ?.takeIf { it.isNotBlank() }
                         ?.let { put("Cookie", it) }
@@ -3362,9 +3377,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         recentMediaProbeEvents[throttleKey] = now
         trimRecentMediaProbeEvents(now)
 
-        val pageUrl = event.optString("pageUrl", "")
-            .ifBlank { webTab.getWebView()?.url.orEmpty() }
-            .ifBlank { tabViewModel.getTabTextInput().orEmpty() }
+        val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
         val userAgent = webTab.getWebView()?.settings?.userAgentString
             ?: tabViewModel.userAgent.get()
             ?: BrowserFragment.MOBILE_USER_AGENT
@@ -3400,6 +3413,13 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 )
             }
         }
+    }
+
+    private fun resolveTrustedProbePageUrl(eventPageUrl: String): String {
+        val observedPageUrl = webTab.getWebView()?.url
+            ?.takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
+            ?: currentPageContextUrl.takeIf { MediaRequestHeaderPolicy.originOf(it) != null }
+        return ProbePageUrlPolicy.resolve(eventPageUrl, observedPageUrl).orEmpty()
     }
 
     private fun buildMediaProbeRequest(url: String, pageUrl: String, userAgent: String): Request? {
