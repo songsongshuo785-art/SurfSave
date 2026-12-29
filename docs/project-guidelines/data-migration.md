@@ -286,3 +286,12 @@ if (copied && copiedTreeMatches(source, target)) {
 - 应用初始化及导入成功或回滚时由同一入口读取两键，发布一个不可变快照。设置切换沿用原来的确认对话框，两键由同一 SharedPreferences.Editor 一次 apply，随后发布快照。界面回读该快照。
 - 原 FileUtil 无参构造及旧属性保留为兼容入口。项目生产路径不能逐个赋值，下载、临时目录及公共目录判断各读取一次快照。可替换的存储接口允许单元测试不触碰全局目录。未初始化仍拒绝下载目录和临时目录访问。
 - 本阶段不更改文件、目录、URI、迁移算法、表结构及权限。以历史标志组合、设置写入失败、跨实例隔离及目录/迁移原有测试作为回归。
+
+## R5b.2 存储职责边界
+
+- 目录组件从同一个 StorageSelection 快照推导本次操作的内部私有、外部私有、公共或临时目的地。文件仍使用 SurfSave 和 surfsave_tmp_data，旧的 SuperX 与 superx_tmp_data 只交给原迁移算法。
+- MediaCatalog 负责精确查询、可见性及 URI 身份。MediaUriAccess 区分文件缺失、存在和状态未知。DocumentMediaOperations 负责 SAF 及 MediaStore 的重命名、删除和授权结果，不在底层弹窗。
+- MediaTransfers 负责复制和移动。MediaStorePublication 单独维护 Android 10+ 的 pending 行、真实大小、内容校验与失败清理。复制不删除源，移动须验证目标和源状态。PrivateDirectoryMigration 保留失败时的源和名称冲突保护。
+- 外层 FileUtil 只负责兼容旧调用、常量、结果类型与组装。保持原公开方法、同步边界、目录、标识、权限、扩展名及历史可读性。不增加目录扫描或新的用户文件清理。
+- 除既有迁移和 MediaStore 测试，还要覆盖四种标记组合、准备目录时配置变化、私有目录复制和改名、未知 URI 状态，以及 R5a 正式移动前后的文件与数据库一致性。
+- 私有文件改名始终持有排他锁。API 26 及以上使用没有 CREATE 选项的 FileChannel 打开现有源，兼容 Windows JVM 在锁内改名。API 24 至 25 兼容原 RandomAccessFile。操作后仍核对源消失、目标为文件和名称匹配。不得在锁失败后无锁重试。
