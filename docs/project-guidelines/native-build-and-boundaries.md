@@ -53,4 +53,6 @@ python -B -X utf8 scripts/check_architecture.py --base 16f2f29
 python -B -X utf8 -m unittest discover -s scripts/tests -v
 ```
 
+迁移带注入注解的类型时，分别在旧输出目录增量编译和空目录编译。使用 `--diagnostic-apk` 检查生成包中的旧 JVM 类型以及 Dagger 工厂。切换自定义输出目录时要成对指定独立的 `--project-cache-dir`，避免不同目录共用任务历史。
+
 全量扫描 Kotlin 和 Java 生产源码中的 UI 导入及全限定引用，包含注释和字符串。增量检查扫描新增的 Kotlin、Java 及布局 XML 行，含已暂存、未暂存和未跟踪文件。此检查基于文本，评审时仍要检查可变集合泄漏、生命周期、取消语义与类型别名。按[构建指南](../native-build.md)使用同一个原生模式跑全量单测、Diagnostic 打包和 lint。

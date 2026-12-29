@@ -24,6 +24,15 @@ class ArchitectureTest(unittest.TestCase):
         for path in ("diagonal/A.kt", "util/ui/A.kt", "util/fragment/Other.kt", "data/FragmentFactory.kt"):
             self.assertFalse(check.composition_or_ui("kotlin/com/myAllVideoBrowser/" + path))
 
+    def test_packaged_types_include_no_retired_generated_factories(self):
+        retired = "ui/main/home/browser/BrowserAdFilterRuleProvider_Factory"
+        self.assertEqual({retired}, check.retired_descriptors(
+            f"Lcom/myAllVideoBrowser/{retired};".encode("utf-8")
+        ))
+        self.assertFalse(check.retired_descriptors(
+            b"Lcom/myAllVideoBrowser/contentblock/BrowserAdFilterRuleProvider_Factory;"
+        ))
+
     def test_added_reactive_and_binding_code_is_rejected(self):
         for text in ("import io.reactivex.rxjava3.core.Single", "val f = ObservableField(true)",
                      "val next = Single.just(item)", "val list: Observable<Items>"):

@@ -25,6 +25,7 @@ def digest(path):
 
 def invoke(bundle, sha, expected, extra=(), task=BUNDLE_TASK):
     args = [str(GRADLE), "--console=plain", "--offline", "--max-workers=2",
+            "--project-cache-dir", ".gradle/native-contract-test",
             "-PSURFSAVE_APP_BUILD_DIR=build/native-contract-test",
             f"-PNATIVE_BUNDLE={bundle}", f"-PNATIVE_BUNDLE_SHA256={sha}",
             "-PGO_EXECUTABLE=not-installed", "-PCARGO_EXECUTABLE=not-installed", *extra, task]

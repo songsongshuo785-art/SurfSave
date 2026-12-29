@@ -535,6 +535,46 @@ ksp {
     arg("room.expandProjection", "true")
 }
 
+// KSP drops a generated .java when its annotated type moves. If the same project cache
+// has served multiple output roots, Gradle can lose ownership of the old javac output.
+// A changed source set must invalidate javac, even if only the package changed.
+tasks.withType<JavaCompile>().configureEach {
+    val buildRoot = layout.buildDirectory
+    val kspSources = providers.provider {
+        val root = buildRoot.dir("generated/ksp").get().asFile
+        source.files.asSequence()
+            .filter { it.extension == "java" && it.startsWith(root) }
+            .map { it.relativeTo(root).invariantSeparatorsPath }
+            .sorted()
+            .toList()
+    }
+    inputs.property("kspJavaSourcePaths", kspSources)
+    doFirst {
+        val current = kspSources.get().map { it.substringAfter("/java/").removeSuffix(".java") }.toSet()
+        val classes = destinationDirectory.get().asFile.canonicalFile
+        if (current.isEmpty() || !classes.isDirectory) return@doFirst
+        val intermediates = buildRoot.dir("intermediates/javac").get().asFile.canonicalFile
+        check(classes.startsWith(intermediates) && classes != intermediates) {
+            "Unexpected Java compile output: $classes"
+        }
+        // A full recompile alone leaves files Gradle considers unowned. Only retire
+        // Dagger-generated classes whose corresponding source is no longer present.
+        val byType = classes.walkTopDown().filter { it.isFile && it.extension == "class" }
+            .groupBy { it.relativeTo(classes).invariantSeparatorsPath.removeSuffix(".class").substringBefore('$') }
+        for ((type, outputs) in byType) {
+            if (type in current) continue
+            val outer = outputs.firstOrNull { '$' !in it.name } ?: continue
+            if ("Ldagger/internal/DaggerGenerated;" !in outer.readBytes().toString(Charsets.UTF_8)) continue
+            logger.lifecycle("Retiring obsolete Dagger output: $type")
+            outputs.forEach { output ->
+                check(output.canonicalFile.startsWith(classes) && output.delete()) {
+                    "Could not retire obsolete Dagger output: $output"
+                }
+            }
+        }
+    }
+}
+
 // =========================================================================
 // COVERALLS CONFIGURATION
 // =========================================================================

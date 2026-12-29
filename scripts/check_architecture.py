@@ -4,6 +4,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main"
@@ -14,6 +15,39 @@ LEGACY = re.compile(
     r"\b(?:Observable|Single|Maybe|Flowable|Completable|PublishSubject|BehaviorSubject)\s*[<.]"
 )
 BINDING = re.compile(r"@=?\{")
+
+
+# An incremental build can retain a removed Dagger factory even when all imports are clean.
+MOVED_TYPES = (
+    "ui/main/player/SavedPlaybackPosition",
+    "ui/main/proxies/ProxiesViewModel$SecureDnsProvider",
+    "ui/main/home/browser/detectedVideos/MediaUrlIdentity",
+    "ui/main/home/browser/BrowserMediaClassifier",
+    "ui/main/home/browser/BrowserContentDisposition",
+    "ui/main/home/browser/BrowserRequestSource",
+    "ui/main/home/browser/ContentType",
+    "ui/main/home/browser/BrowserAdFilter",
+    "ui/main/home/browser/BrowserAdFilterRuleProvider",
+    "ui/main/home/browser/BrowserAdFilterRuleProvider_Factory",
+    "util/SharedPrefHelper$BrowserSessionTab",
+    "util/DnsStampHelper",
+)
+
+
+def retired_descriptors(data):
+    return {name for name in MOVED_TYPES if f"L{PACKAGE}/{name};".encode("utf-8") in data}
+
+
+def diagnostic_issues(apk):
+    issues = []
+    with ZipFile(apk) as archive:
+        dex = [name for name in archive.namelist() if re.fullmatch(r"classes\d*\.dex", name)]
+        if not dex:
+            return [f"{apk}: no DEX files"]
+        for entry in dex:
+            for name in sorted(retired_descriptors(archive.read(entry))):
+                issues.append(f"{apk}:{entry}: obsolete type {name}")
+    return issues
 
 
 def composition_or_ui(relative):
@@ -83,6 +117,8 @@ def changed_lines(base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="also check added source/layout lines against this Git commit")
+    parser.add_argument("--diagnostic-apk", type=Path, action="append", default=[],
+                        help="also check a Diagnostic APK for stale pre-refactor type descriptors")
     args = parser.parse_args()
     issues = all_dependencies()
     if args.base:
@@ -90,10 +126,14 @@ def main():
             message = stack_issue(path, line)
             if message:
                 issues.append(f"{path}:{number}: {message}")
+    for apk in args.diagnostic_apk:
+        issues.extend(diagnostic_issues(apk))
     if issues:
         print("\n".join(issues), file=sys.stderr)
         return 1
     print("UI boundary OK" + (f", legacy stack additions checked since {args.base}" if args.base else ""))
+    if args.diagnostic_apk:
+        print(f"Verified {len(args.diagnostic_apk)} Diagnostic APK(s)")
     return 0
 
 

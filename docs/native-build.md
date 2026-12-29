@@ -1,6 +1,6 @@
 # 原生构建与本地验证
 
-以下命令在仓库根目录使用 PowerShell 执行。Android 端需要 JDK 21、Android SDK 与项目 Gradle Wrapper。联网准备好依赖后，可按模式选择原生库来源。默认输出在 `app/build/`。需要保留现有 APK 时，向每次调用传入同一个 `-PSURFSAVE_APP_BUILD_DIR=build/local-check`。
+以下命令在仓库根目录使用 PowerShell 执行。Android 端需要 JDK 21、Android SDK 与项目 Gradle Wrapper。联网准备好依赖后，可按模式选择原生库来源。默认输出在 `app/build/`。若需隔离一次构建，请同时指定 `-PSURFSAVE_APP_BUILD_DIR=build/local-check` 和 `--project-cache-dir .gradle/local-check`，后续对该目录的调用沿用这两个参数。不同输出目录使用不同项目缓存。共用项目缓存切换输出目录时，Gradle 可能清理上次输出或者在切回旧目录后保留过期的编译文件。需长期保留的开发包请复制到 Gradle 管理范围外并核对 SHA-256。正式候选始终遵循原发布脚本。
 
 | 构建方式 | Go 与 Rust 来源 | 用途 |
 |---|---|---|
@@ -41,7 +41,10 @@ python -B -X utf8 -m unittest discover -s .github/scripts -p 'test_release_*.py'
 ```powershell
 $bundle = (Resolve-Path '.\surfsave-native-<来源提交前12位>.zip').Path
 $sha = '<从可信记录独立取得的64位SHA-256>'
-$native = @("-PNATIVE_BUNDLE=$bundle", "-PNATIVE_BUNDLE_SHA256=$sha")
+$native = @(
+    "-PNATIVE_BUNDLE=$bundle", "-PNATIVE_BUNDLE_SHA256=$sha",
+    "-PSURFSAVE_APP_BUILD_DIR=build/local-offline", "--project-cache-dir", ".gradle/local-offline"
+)
 .\gradlew.bat --console=plain --offline @native :app:verifyNativeBundle
 .\gradlew.bat --console=plain --offline @native :app:testDiagnosticUnitTest :app:assembleDiagnostic :app:lintDiagnostic
 ```
@@ -65,6 +68,19 @@ python -B -X utf8 scripts/verify_native_bundle.py $bundle $sha
 - `assets/contentblock/` 提供 `engine-full.dat`、`engine-context-free.dat` 与 `engine-manifest.json`。校验规则原文、清单摘要、引擎版本、缓存键和双快照长度及摘要。
 
 外部 SHA-256 绑定整包与来源提交。兼容性校验按 Go 模块和 vendor、Rust 源码与锁、原生构建脚本、规则及工具版本计算，文本 CRLF 规范到 LF。仅 UI 改动可以继续使用同一份包。更改原生输入后应重新导出并单独核实新哈希。规则清单与实际原文摘要必须逐字节一致。此流程独立于正式候选发布清单。
+
+## 增量编译验收
+
+迁移带 `@Inject` 的类型后，KSP 会变更生成工厂的包路径。Java 编译任务跟踪这份生成源码路径清单，并在当前 javac 输出内核对已不存在生成源的 Dagger 类。升级前已打出的包需要重新构建。对最终 Diagnostic APK 执行依赖与旧类型检查，避免只检查源码漏掉字节码残留。
+
+```powershell
+$apks = Get-ChildItem -LiteralPath 'build/local-offline/outputs/apk/diagnostic' -Filter '*.apk'
+if (-not $apks) { throw '找不到 Diagnostic APK' }
+foreach ($apk in $apks) {
+    python -B -X utf8 scripts/check_architecture.py --diagnostic-apk $apk.FullName
+    if ($LASTEXITCODE -ne 0) { throw "检查失败 $($apk.Name)" }
+}
+```
 
 ## 发布与回退
 
