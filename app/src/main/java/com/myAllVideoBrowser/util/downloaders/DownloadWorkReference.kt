@@ -23,6 +23,9 @@ internal class DownloadWorkPayload(
 internal object DownloadWorkReference {
     private const val VERSION = "DOWNLOAD_INPUT_VERSION"
     private const val CURRENT = 1
+    const val EXECUTION_TAG_PREFIX = "download-execution:"
+
+    fun executionTag(token: String): String = EXECUTION_TAG_PREFIX + token
 
     fun usesRoom(input: Data): Boolean {
         if (VERSION !in input.keyValueMap) return false

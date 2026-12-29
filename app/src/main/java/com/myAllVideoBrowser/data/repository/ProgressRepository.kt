@@ -22,6 +22,14 @@ interface ProgressRepository {
 
     fun deleteProgressInfo(progressInfo: ProgressInfo)
 
+    fun checkpointExecution(
+        id: String, token: String, checkpoint: DownloadCheckpoint, now: Long, logPath: String
+    ): Int
+
+    fun transitionExecution(
+        id: String, token: String, change: DownloadTransition, logPath: String
+    ): Int
+
     fun updateProgressFields(
         id: String,
         downloaded: Long,
@@ -138,6 +146,16 @@ class ProgressRepositoryImpl @Inject constructor(
     override fun deleteProgressInfo(progressInfo: ProgressInfo) {
         localDataSource.deleteProgressInfo(progressInfo)
     }
+
+    override fun checkpointExecution(
+        id: String, token: String, checkpoint: DownloadCheckpoint, now: Long, logPath: String
+    ): Int =
+        localDataSource.checkpointExecution(id, token, checkpoint, now, logPath)
+
+    override fun transitionExecution(
+        id: String, token: String, change: DownloadTransition, logPath: String
+    ): Int =
+        localDataSource.transitionExecution(id, token, change, logPath)
 
     override fun updateProgressFields(
         id: String,

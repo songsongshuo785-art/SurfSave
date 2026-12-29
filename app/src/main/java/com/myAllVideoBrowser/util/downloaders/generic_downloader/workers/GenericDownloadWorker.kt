@@ -7,14 +7,17 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.repository.ProgressRepository
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
+import com.myAllVideoBrowser.util.downloaders.DownloadEngineKindResolver
 import com.myAllVideoBrowser.util.downloaders.DownloadWorkPayload
 import com.myAllVideoBrowser.util.downloaders.DownloadWorkReference
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
+import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import com.myAllVideoBrowser.util.proxy_utils.ProxyService
 import java.io.File
 import java.io.Serializable
@@ -38,15 +41,36 @@ abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerPa
     internal fun restoreExecution(action: String): Boolean {
         val id = requireNotNull(inputData.getString(GenericDownloader.Constants.TASK_ID_KEY))
         val current = progressRepository.getProgressInfoById(id)
+        val downloading = action == GenericDownloader.DownloaderActions.DOWNLOAD ||
+            action == GenericDownloader.DownloaderActions.RESUME
+        val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
+        if (current != null && (current.executionToken != token ||
+                DownloadEngineKindResolver.kindOf(current) != engine)
+        ) return false
+        if (current?.downloadStatus == VideoTaskState.FINALIZING && engine != DownloadEngineKind.YTDLP &&
+            (downloading || action == GenericDownloader.DownloaderActions.STOP_SAVE_ACTION)
+        ) {
+            if (runAttemptCount > 0) recoverRedispatchedPublication(current)
+            return false
+        }
+        if (downloading && current?.isActive != true) return false
+        if (current != null && (downloading ||
+                (action == GenericDownloader.DownloaderActions.STOP_SAVE_ACTION &&
+                    engine == DownloadEngineKind.SUPERX && current.isActive))
+        ) {
+            onExecutionRestored(current, downloading)
+        }
         if (!DownloadWorkReference.usesRoom(inputData)) {
-            // A pre-upgrade worker cannot resume a task that has since been reclaimed.
-            return current?.executionToken.orEmpty() ==
-                inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty() &&
-                (current != null || action == GenericDownloader.DownloaderActions.CANCEL)
+            return current != null || action == GenericDownloader.DownloaderActions.CANCEL
         }
         restoredPayload = DownloadWorkReference.restore(inputData, current, engine)
         return restoredPayload != null
     }
+
+    internal abstract fun onExecutionRestored(task: ProgressInfo, downloading: Boolean)
+    internal abstract fun recoverRedispatchedPublication(task: ProgressInfo)
+    internal abstract fun releaseExecution()
+    internal abstract fun initializationFailed(error: Throwable)
 
     @Volatile
     private lateinit var continuation: CancellableContinuation<Result>
@@ -103,42 +127,47 @@ abstract class GenericDownloadWorker(appContext: Context, workerParams: WorkerPa
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        suspendCancellableCoroutine<Result> { continuation ->
-            setWorkContinuation(continuation)
-            continuation.invokeOnCancellation {
-                logStopReason()
-                onWorkCancelled()
-            }
-            try {
-                if (!ProxyService.isRunning) {
-                    AppLogger.d("ProxyService is not running.")
-                } else {
-                    AppLogger.d("ProxyService is running.")
+        try {
+            suspendCancellableCoroutine<Result> { continuation ->
+                setWorkContinuation(continuation)
+                continuation.invokeOnCancellation {
+                    logStopReason()
+                    onWorkCancelled()
                 }
+                try {
+                    if (!ProxyService.isRunning) {
+                        AppLogger.d("ProxyService is not running.")
+                    } else {
+                        AppLogger.d("ProxyService is running.")
+                    }
 
-                val action = requireNotNull(inputData.getString(GenericDownloader.Constants.ACTION_KEY))
-                if (!restoreExecution(action)) {
-                    completeWork(Result.success())
-                    return@suspendCancellableCoroutine
-                }
-                val task = getTaskFromInput()
-                val isFileRemove =
-                    inputData.getString(GenericDownloader.Constants.IS_FILE_REMOVE_KEY)
-                        .toString() == "true"
-                val headers = restoredPayload?.headers ?: loadHeaders(task.mId)
+                    val action = requireNotNull(inputData.getString(GenericDownloader.Constants.ACTION_KEY))
+                    if (!restoreExecution(action)) {
+                        completeWork(Result.success())
+                        return@suspendCancellableCoroutine
+                    }
+                    val task = getTaskFromInput()
+                    val isFileRemove =
+                        inputData.getString(GenericDownloader.Constants.IS_FILE_REMOVE_KEY)
+                            .toString() == "true"
+                    val headers = restoredPayload?.headers ?: loadHeaders(task.mId)
 
-                if (action.isBlank() || task.url == null) {
+                    require(action.isNotBlank() && task.url != null) { "Incomplete download action" }
+                    handleAction(action, task, headers, isFileRemove)
+                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.e("Download initialization failed error=${e.javaClass.simpleName}")
+                    initializationFailed(e)
                     completeWork(Result.failure())
-                    return@suspendCancellableCoroutine
                 }
-
-                handleAction(action, task, headers, isFileRemove)
-            } catch (e: Exception) {
-                AppLogger.e("Download initialization failed error=${e.javaClass.simpleName}")
-                completeWork(Result.failure())
             }
-        }.also {
-            afterDone()
+        } finally {
+            try {
+                releaseExecution()
+            } finally {
+                afterDone()
+            }
         }
     }
 

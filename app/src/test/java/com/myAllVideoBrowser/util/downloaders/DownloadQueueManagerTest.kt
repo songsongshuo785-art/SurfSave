@@ -4,6 +4,8 @@ import android.content.Context
 import com.myAllVideoBrowser.DLApplication
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
+import com.myAllVideoBrowser.data.repository.DownloadCheckpoint
+import com.myAllVideoBrowser.data.repository.DownloadTransition
 import com.myAllVideoBrowser.data.repository.ProgressRepository
 import com.myAllVideoBrowser.util.DownloadFilenameTemplate
 import com.myAllVideoBrowser.util.FileUtil
@@ -28,7 +30,7 @@ import org.mockito.Mockito.verify
  * 当某个任务的 engineRouter.start 抛异常时，后续任务不能被重复启动。
  *
  * 背景：catch 内若调用会触发调度的 onTaskTerminal，会递归 scheduleNextLocked 并启动后续任务，
- * 回到外层 forEach 后旧快照里的同一任务会被再启动一次。修复方式是 catch 只 markTerminalLocked（不调度），
+ * 回到外层 forEach 后旧快照里的同一任务会被再启动一次。启动失败时只对当前令牌提交错误，
  * 循环结束后统一推进一次。
  */
 class DownloadQueueManagerTest {
@@ -324,6 +326,116 @@ class DownloadQueueManagerTest {
     // Mockito 的 any(Class)/capture() 对对象类型返回 null，直接传给 Kotlin 非空参数会触发
     // Intrinsics 的 NPE（"any(...) must not be null"）。这里先注册 matcher（Mockito 只认 matcher
     // 注册，不看返回值），再返回非 null 占位值，绕过 Kotlin 非空检查。
+    private fun directTask(id: String, token: String, status: Int = VideoTaskState.DOWNLOADING) =
+        progressInfo(id, 1, status, token).copy(
+            videoInfo = VideoInfo(id = id, isRegularDownload = true), startedAt = 1L,
+            logPath = temporaryFolder.root.resolve("$id.log").absolutePath
+        )
+
+    private fun manager(
+        repository: FakeProgressRepository,
+        router: DownloadEngineRouter = Mockito.mock(DownloadEngineRouter::class.java)
+    ): DownloadQueueManager {
+        val prefs = Mockito.mock(SharedPrefHelper::class.java)
+        Mockito.`when`(prefs.getMaxConcurrentDownloads()).thenReturn(1)
+        val logger = Mockito.mock(DownloadTaskLogger::class.java)
+        Mockito.`when`(logger.logPath(ArgumentMatchers.anyString())).thenReturn("/tmp/job.log")
+        return DownloadQueueManager(
+            Mockito.mock(DLApplication::class.java), repository, prefs,
+            Mockito.mock(FileUtil::class.java), router, logger
+        )
+    }
+
+    @Test
+    fun directPauseAndResumeFlushOnlyTheCurrentWriterAndFenceOldCallbacks() {
+        val repo = FakeProgressRepository()
+        val queue = manager(repo)
+        val original = directTask("direct", "old")
+        repo.save(original)
+        val writer = DownloadExecutionWriter(repo, original, original.logPath) { 0 }
+        queue.writers.attach(writer)
+        assertTrue(writer.checkpoint(17, 100))
+        assertEquals(false, writer.checkpoint(52))
+        queue.markLater("direct")
+        val paused = requireNotNull(repo.getProgressInfoById("direct"))
+        assertEquals(52L, paused.progressDownloaded)
+        assertEquals(VideoTaskState.PAUSE, paused.downloadStatus)
+        assertTrue(paused.queuedForLater)
+        queue.resume("direct")
+        val next = requireNotNull(repo.getProgressInfoById("direct"))
+        assertNotEquals("old", next.executionToken)
+        assertTrue(next.executionToken.isNotBlank())
+        assertEquals(false, writer.finish(VideoTaskState.ERROR, "late"))
+        queue.onTaskTerminal("direct", VideoTaskState.ERROR, "legacy")
+        assertEquals(VideoTaskState.PREPARE, repo.getProgressInfoById("direct")?.downloadStatus)
+        assertEquals(false, queue.withActiveExecution("direct", "old") { error("late control") })
+        assertTrue(queue.withActiveExecution("direct", next.executionToken) {})
+    }
+
+    @Test
+    fun canceledControlCanCleanOnlyBeforeAnIdIsReused() {
+        val repo = FakeProgressRepository()
+        val queue = manager(repo)
+        repo.save(directTask("direct", "old"))
+        queue.cancel("direct", true)
+        assertEquals(null, repo.getProgressInfoById("direct"))
+        var calls = 0
+        queue.withCanceledExecution("direct", "old") { calls++ }
+        repo.save(directTask("direct", "next"))
+        queue.withCanceledExecution("direct", "old") { calls++ }
+        assertEquals(1, calls)
+        assertEquals(false, queue.withPausedExecution("direct", "old") { error("late pause") })
+    }
+
+    @Test
+    fun directControlsCannotTakeOverAFinalizingRow() {
+        val repo = FakeProgressRepository()
+        val queue = manager(repo)
+        val publishing = directTask("job", "b", VideoTaskState.FINALIZING)
+        repo.save(publishing)
+        queue.pause("job")
+        queue.markLater("job")
+        queue.resume("job")
+        queue.cancel("job", true)
+        queue.onTaskTerminal("job", VideoTaskState.ERROR)
+        assertEquals(publishing, repo.getProgressInfoById("job"))
+    }
+
+    @Test
+    fun failedDirectStartDoesNotOverwriteReclaimedTask() {
+        val repo = FakeProgressRepository()
+        val router = Mockito.mock(DownloadEngineRouter::class.java)
+        repo.save(directTask("a", "", VideoTaskState.PENDING).copy(startedAt = 0))
+        doAnswer {
+            repo.save(directTask("a", "replacement"))
+            throw IllegalStateException("old start failed")
+        }.`when`(router).start(anyContext(), anyProgressInfo())
+        assertTrue(manager(repo, router).scheduleNext().isEmpty())
+        val next = requireNotNull(repo.getProgressInfoById("a"))
+        assertEquals(VideoTaskState.DOWNLOADING, next.downloadStatus)
+        assertEquals("replacement", next.executionToken)
+        assertEquals("", next.lastError)
+    }
+
+    @Test
+    fun redispatchedPublicationDoesNotStealAnActiveWriterAndOnlyRecoversOnce() {
+        val repo = FakeProgressRepository()
+        val queue = manager(repo)
+        val pending = directTask("job", "t", VideoTaskState.FINALIZING)
+        repo.save(pending)
+        val writer = DownloadExecutionWriter(repo, pending, pending.logPath)
+        queue.writers.attach(writer)
+        queue.recoverRedispatchedPublication(pending)
+        assertEquals(VideoTaskState.FINALIZING, repo.getProgressInfoById("job")?.downloadStatus)
+        queue.writers.detach(writer)
+        queue.recoverRedispatchedPublication(pending)
+        val recovered = requireNotNull(repo.getProgressInfoById("job"))
+        assertEquals(VideoTaskState.ERROR, recovered.downloadStatus)
+        assertEquals("Interrupted media publication", recovered.lastError)
+        queue.recoverRedispatchedPublication(pending)
+        assertEquals(recovered, repo.getProgressInfoById("job"))
+    }
+
     private fun anyContext(): Context {
         ArgumentMatchers.any(Context::class.java)
         return contextPlaceholder
@@ -407,6 +519,36 @@ class DownloadQueueManagerTest {
         override fun deleteProgressInfo(progressInfo: ProgressInfo) {
             store.remove(progressInfo.id)
         }
+
+        override fun checkpointExecution(
+            id: String, token: String, checkpoint: DownloadCheckpoint, now: Long, logPath: String
+        ): Int =
+            mutateIf(id, { it.executionToken == token && it.isActive && it.stopReason == 0 }) {
+                it.copy(
+                    progressDownloaded = checkpoint.downloaded, progressTotal = checkpoint.total,
+                    fragmentsDownloaded = checkpoint.fragments, fragmentsTotal = checkpoint.fragmentCount,
+                    downloadStatus = checkpoint.status, infoLine = checkpoint.info, isLive = checkpoint.live,
+                    startedAt = it.startedAt.takeIf { stamp -> stamp > 0 } ?: now,
+                    logPath = it.logPath.ifBlank { logPath }
+                )
+            }
+
+        override fun transitionExecution(
+            id: String, token: String, change: DownloadTransition, logPath: String
+        ): Int =
+            mutateIf(id, {
+                it.executionToken == token && (if (change.expected == null) it.isActive && it.stopReason == 0
+                else it.downloadStatus == change.expected)
+            }) {
+                it.copy(
+                    downloadStatus = change.status, completedAt = change.completedAt,
+                    infoLine = change.info, queuedForLater = change.later, logPath = it.logPath.ifBlank { logPath },
+                    lastError = if (change.status in listOf(VideoTaskState.ERROR, VideoTaskState.ENOSPC)) change.info else "",
+                    finalMediaUri = change.finalUri.ifBlank { it.finalMediaUri },
+                    progressTotal = change.finalSize.takeIf { size -> size > 0 } ?: it.progressTotal,
+                    progressDownloaded = change.finalSize.takeIf { size -> size > 0 } ?: it.progressDownloaded
+                )
+            }
 
         override fun updateProgressFields(
             id: String,

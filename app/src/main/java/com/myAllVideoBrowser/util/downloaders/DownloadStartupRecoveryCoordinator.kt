@@ -30,7 +30,7 @@ internal enum class OrphanRecoveryDecision {
  * - PREPARE / START / DOWNLOADING / PROXYREADY：当时在下载 → 自动续跑
  * - PAUSING：当时在暂停 → 已暂停
  * - CANCELING：当时在取消 → 已取消
- * - FINALIZING：发布最终文件被中断（Custom/SuperX 不存在这个态）→ 失败
+ * - FINALIZING：发布最终文件被中断，先核验文件，无法确认成功时标记失败
  */
 internal fun orphanRecoveryDecision(status: Int): OrphanRecoveryDecision = when (status) {
     VideoTaskState.PREPARE,

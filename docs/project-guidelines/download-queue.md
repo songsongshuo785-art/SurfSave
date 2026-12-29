@@ -33,7 +33,7 @@
 - `VideoTaskState.PENDING` 只表示尚未启动且可调度的队列任务；Worker 启动后只能写 `PREPARE`、`DOWNLOADING`、`PAUSE`、`SUCCESS`、`ERROR`、`ENOSPC` 或 `CANCELED`。
 - `scheduleNext()` 用 `PREPARE/START/DOWNLOADING/PROXYREADY` 计算活跃任务数，按 `queuePosition -> queuedAt -> id` 启动排队任务。
 - 曾经启动过的任务（`startedAt > 0` 或已有进度）重新排队后必须走 downloader 的 `RESUME` action；从未启动的任务走 `DOWNLOAD` action。
-- Worker 终态路径必须在保存最终 `ProgressInfo` 后调用 `DownloadQueueManager.onTaskTerminal()`，否则后台下载不会推进下一项。
+- Worker 只在条件提交终态成功后推进队列。旧的无令牌 onTaskTerminal 仅兼容旧任务，不得二次覆盖新任务整行。
 - 每个任务日志写入 `files/download_logs/<taskId>.log`，分享前必须经过 `DownloadTaskLogger.redact()` 脱敏。
 - 通知 PendingIntent requestCode 必须包含 `taskId + action`，不能复用全局 requestCode。
 
@@ -359,3 +359,12 @@ browserDownloadCoordinator.executeConfirmed(plan, fallbackTitle, submitMedia)
 
 val source = SuperXDownloadSourceResolver.resolve(videoInfo)
 ```
+
+
+## R5a 下载执行与启动恢复
+
+- 新任务先由队列领取。只有任务 ID、执行令牌和允许的数据库状态同时匹配，Worker 才能更新进度、进入发布或提交终态。保留旧状态整数和既有 Room 字段，旧的空令牌不匹配新领取的任务。
+- 每次执行的字节数、总量、分片数和直播状态在内存合并。初次及阶段切换立即写库，普通回调间隔至少一秒。队列暂停、稍后、取消、停止保存及 Worker 重试、发布、终态前提交最后一份检查点。系统中断保留可恢复状态。
+- 普通与 SuperX 在移动前条件领取 FINALIZING，成功时在同一条条件更新提交最终 URI、实际大小与 SUCCESS。拒绝旧结果及重复发布。yt-dlp 保留独立的进程与发布恢复协议，共用检查点逻辑。条件更新 0 行不得触发完成通知或二次调度。
+- 回收前核实 WorkManager 唯一工作、执行标记及持久化文件线索。未知的活动旧任务、查询异常和文件检查异常都不得启动另一个下载。已发布的目标只在来源已消失、绑定明确且内容和长度验证通过时恢复成功，不明状态保留源与目标供重试。回收不删除用户文件。
+- 验收覆盖 Room 内存数据库的令牌竞争、暂停和取消抢占、进度合并、旧回调、重复成功、发布阶段中断、队列并发槽位与晚到失败。发布和设备操作单独确认。

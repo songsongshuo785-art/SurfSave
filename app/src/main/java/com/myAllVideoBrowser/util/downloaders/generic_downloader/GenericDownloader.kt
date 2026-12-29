@@ -24,7 +24,8 @@ abstract class GenericDownloader {
             val workManager = WorkManager.getInstance(context)
             try {
                 // This is a blocking call, but it's okay inside a worker's background thread.
-                val workInfos = workManager.getWorkInfosForUniqueWork(uniqueWorkName).get()
+                val workInfos = workManager.getWorkInfosForUniqueWork(uniqueWorkName)
+                    .get(10, java.util.concurrent.TimeUnit.SECONDS)
                 if (workInfos.isNullOrEmpty()) {
                     return false
                 }
@@ -32,7 +33,8 @@ abstract class GenericDownloader {
                 return workInfos.any { !it.state.isFinished }
             } catch (e: Exception) {
                 AppLogger.e("isWorkScheduled: Error checking work status for $uniqueWorkName", e)
-                return false // Assume not running if we can't check
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                throw java.io.IOException("Unable to inspect work state", e)
             }
         }
 
@@ -96,7 +98,10 @@ abstract class GenericDownloader {
             .putString(Constants.EXECUTION_TOKEN_KEY, task.executionToken)
             .putString(Constants.ACTION_KEY, action)
             .build()
-        val work = getWorkRequest(task.id).setInputData(data).build()
+        val work = getWorkRequest(task.id)
+            .addTag(DownloadWorkReference.executionTag(task.executionToken))
+            .setInputData(data)
+            .build()
         runWorkerTask(context, task.videoInfo, work)
     }
 

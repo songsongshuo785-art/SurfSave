@@ -2,6 +2,8 @@ package com.myAllVideoBrowser.data.local
 
 import com.myAllVideoBrowser.data.local.room.dao.ProgressDao
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
+import com.myAllVideoBrowser.data.repository.DownloadCheckpoint
+import com.myAllVideoBrowser.data.repository.DownloadTransition
 import com.myAllVideoBrowser.data.repository.ProgressRepository
 import io.reactivex.rxjava3.core.Flowable
 import javax.inject.Inject
@@ -39,6 +41,22 @@ class ProgressLocalDataSource @Inject constructor(
     override fun deleteProgressInfo(progressInfo: ProgressInfo) {
         progressDao.deleteProgressInfo(progressInfo)
     }
+
+    override fun checkpointExecution(
+        id: String, token: String, checkpoint: DownloadCheckpoint, now: Long, logPath: String
+    ): Int =
+        progressDao.checkpointExecution(
+            id, token, checkpoint.downloaded, checkpoint.total, checkpoint.fragments,
+            checkpoint.fragmentCount, checkpoint.live, checkpoint.status, checkpoint.info, now, logPath
+        )
+
+    override fun transitionExecution(
+        id: String, token: String, change: DownloadTransition, logPath: String
+    ): Int =
+        progressDao.transitionExecution(
+            id, token, change.expected, change.status, change.info, change.later,
+            change.completedAt, logPath, change.finalUri, change.finalSize
+        )
 
     override fun updateProgressFields(
         id: String,

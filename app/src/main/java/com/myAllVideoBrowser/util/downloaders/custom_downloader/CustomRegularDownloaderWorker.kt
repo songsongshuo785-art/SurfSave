@@ -7,41 +7,35 @@ import androidx.core.net.toFile
 import androidx.core.net.toUri
 import androidx.work.WorkerParameters
 import com.myAllVideoBrowser.util.AppLogger
-import com.myAllVideoBrowser.util.DownloadedMediaValidator
-import com.myAllVideoBrowser.util.ErrorLogRecorder
 import com.myAllVideoBrowser.util.FfmpegProcessor
-import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
+import com.myAllVideoBrowser.util.downloaders.DownloadPublication
 import com.myAllVideoBrowser.util.downloaders.DownloadRetryPolicy
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.GenericDownloadWorkerWrapper
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.workers.Progress
+import com.myAllVideoBrowser.util.downloaders.taskDirectory
 import java.io.File
 import java.net.URL
-import java.util.Date
 
 // TODO: REFACTORING
 class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerParameters) :
     GenericDownloadWorkerWrapper(appContext, workerParams) {
     internal override val engine = DownloadEngineKind.REGULAR
 
-    private var fileMovedSuccess = false
+    private var published: DownloadPublication.Published? = null
     private var outputFileName: String? = null
     private var progressCached: Progress = Progress(0, 0)
     @Volatile
     private var activeDownloader: CustomFileDownloader? = null
 
     @Volatile
-    private var lastSavedTime = 0L
-
-    @Volatile
     private var lastFailure: Throwable? = null
 
 
     companion object {
-        private const val PROGRESS_UPDATE_INTERVAL = 1000
         private const val MAX_RETRY_ATTEMPTS = 2
     }
 
@@ -72,71 +66,41 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
     }
 
     override fun finishWork(item: VideoTaskItem?) {
-        AppLogger.d("FINISHING... ${item?.filePath} $item")
-
-        if (!tryStartFinishing()) {
-            AppLogger.w("finishWork called but worker is already done. Ignoring.")
-            return
-        }
-
-        val taskId = item?.mId ?: run {
-            AppLogger.d("Cannot finish work because taskId is null: $item")
+        if (!tryStartFinishing()) return
+        val writer = execution
+        if (item == null || writer == null || item.mId != writer.id) {
             completeWork(Result.failure())
             return
         }
-
+        val taskId = writer.id
         try {
-            CustomRegularDownloader.deleteHeadersStringFromSharedPreferences(applicationContext, taskId)
-            // 先确定最终状态：成功但文件未移动成功 → 视为 ERROR，
-            // 避免通知 / Result / 落库三者基于不同状态产生不一致
-            val wasSuccessWithoutMove =
-                item.taskState == VideoTaskState.SUCCESS && !fileMovedSuccess
-            if (wasSuccessWithoutMove) {
+            if (item.taskState == VideoTaskState.SUCCESS && published == null) {
                 item.taskState = VideoTaskState.ERROR
+                item.errorMessage = "Error Moving File"
             }
-            val progressInfo = if (wasSuccessWithoutMove) {
-                "Error Moving File"
-            } else {
-                item.errorMessage ?: "Error"
-            }
-
-            // 网络抖动导致的可重试失败：保持 DOWNLOADING（非终态），写清晰的重试提示，
-            // 然后交给 WorkManager 的 backoff 再跑一次；不新增 RETRY_WAIT 状态。
-            if (!wasSuccessWithoutMove &&
-                item.taskState == VideoTaskState.ERROR &&
-                runAttemptCount < MAX_RETRY_ATTEMPTS &&
-                DownloadRetryPolicy.isTransient(lastFailure)
+            if (item.taskState == VideoTaskState.ERROR &&
+                runAttemptCount < MAX_RETRY_ATTEMPTS && DownloadRetryPolicy.isTransient(lastFailure)
             ) {
                 val attempt = runAttemptCount + 1
-                val retryMessage = "网络暂时中断，稍后自动重试（$attempt/$MAX_RETRY_ATTEMPTS）"
-                AppLogger.d(
-                    "DOWNLOAD_RETRY: taskId=$taskId attempt=$attempt error=${lastFailure?.javaClass?.simpleName}"
-                )
-                downloadTaskLogger.info(taskId, "DOWNLOAD_RETRY attempt=$attempt reason=${lastFailure?.message}")
-                saveProgress(item.mId, progressCached, VideoTaskState.DOWNLOADING, retryMessage)
-                completeWork(Result.retry())
+                val message = "网络暂时中断，稍后自动重试（$attempt/$MAX_RETRY_ATTEMPTS）"
+                val retry = writer.checkpoint(info = message, force = true)
+                if (retry) {
+                    downloadTaskLogger.info(
+                        taskId, "DOWNLOAD_RETRY attempt=$attempt reason=${lastFailure?.javaClass?.simpleName}"
+                    )
+                }
+                completeWork(if (retry) Result.retry() else Result.success())
                 return
             }
 
-            val result =
-                if (item.taskState == VideoTaskState.ERROR) Result.failure() else Result.success()
-
-            // 真正成功（未被翻成 ERROR）且拿到可信最终大小时，用文件大小回填进度，
-            // 避免未知长度直播/流式留下 -1 或 0 的进度
-            if (item.taskState == VideoTaskState.SUCCESS && item.totalSize > 0) {
-                progressCached = Progress(item.totalSize, item.totalSize)
+            val committed = commitTerminal(item, published)
+            if (committed && restoredPayload == null) {
+                CustomRegularDownloader.deleteHeadersStringFromSharedPreferences(applicationContext, taskId)
             }
-
-            saveProgress(item.mId, progressCached, item.taskState, progressInfo)
-            downloadQueueManager.onTaskTerminal(taskId, item.taskState, progressInfo)
-
-            // 通知放到最后，基于最终状态
-            val notificationData = notificationsHelper.createNotificationBuilder(item)
-            showNotificationFinal(notificationData.first, notificationData.second)
-
-            completeWork(result)
+            val failed = item.taskState == VideoTaskState.ERROR || item.taskState == VideoTaskState.ENOSPC
+            completeWork(if (committed && failed) Result.failure() else Result.success())
         } catch (e: Throwable) {
-            AppLogger.e("FINISHING UNEXPECTED ERROR $item ${e.message}", e)
+            AppLogger.e("Regular finish failed error=${e.javaClass.simpleName}")
             downloadTaskLogger.error(taskId, "Regular download finish failed", e)
             completeWork(Result.failure())
         }
@@ -149,9 +113,13 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
 
     @Synchronized
     private fun handleSuccessfulDownload(item: VideoTaskItem, srcPath: File) {
+        if (getDone()) return
+        val writer = requireNotNull(execution)
         if (outputFileName == null) {
-            AppLogger.d("Output file name is NULL")
-            return
+            return finishWork(item.also {
+                it.taskState = VideoTaskState.ERROR
+                it.errorMessage = "Missing download output"
+            })
         }
 
         AppLogger.d("handleSuccessfulDownload started for item: ${item.mId}")
@@ -237,91 +205,27 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                 )
             }
 
-            val finalSource = processedUri ?: sourcePath.toUri()
-            if (!fileUtil.isUriExists(applicationContext, finalSource)) {
-                throw Error("Downloaded source is not available for publication")
-            }
-            AppLogger.d("START MOVING... $finalSource -> $target")
-            val moveResult = try {
-                fileUtil.moveMediaWithReason(
-                    applicationContext, finalSource, targetFile.toUri()
-                )
-            } catch (error: Throwable) {
-                FileUtil.MoveResult(false, error.message ?: "File Move error", error.stackTraceToString())
-            }
-            fileMovedSuccess = moveResult.ok
-            if (!fileMovedSuccess) {
-                val detail = moveResult.detail?.takeIf { it.isNotBlank() }
-                    ?: moveResult.reason ?: "File Move error"
-                ErrorLogRecorder.recordPublicationFailure(
-                    engine = "Regular",
-                    taskId = item.mId,
-                    message = moveResult.reason ?: "File Move error",
-                    detail = detail,
-                    taskLogger = downloadTaskLogger
-                )
-                throw Error(moveResult.reason ?: "File Move error")
-            }
-            val finalUri = fileUtil.resolveMediaUri(applicationContext, targetFile)
-                ?: run {
-                    val message = "Published media URI is missing"
-                    ErrorLogRecorder.recordPublicationFailure(
-                        "Regular", item.mId, message,
-                        "target=${targetFile.absolutePath}", downloadTaskLogger
-                    )
-                    throw Error(message)
-                }
-            val validationError = DownloadedMediaValidator.validate(
-                applicationContext,
-                finalUri,
-                item.isLive
-            )
-            if (validationError != null) {
-                ErrorLogRecorder.recordPublicationFailure(
-                    "Regular",
-                    item.mId,
-                    validationError,
-                    "uri=$finalUri",
-                    downloadTaskLogger
-                )
-                finishWork(item.also {
-                    it.taskState = VideoTaskState.ERROR
-                    it.errorMessage = validationError
-                    it.filePath = target
-                })
+            val sourceFile = processedUri?.toFile() ?: sourcePath
+            val result = DownloadPublication(
+                applicationContext, fileUtil, downloadTaskLogger, "Regular"
+            ).publish(writer, sourceFile, targetFile, item.isLive)
+            if (result == null) {
+                completeWork(Result.success())
                 return
             }
-
-            val finalSize = fileUtil.getContentLength(applicationContext, finalUri)
-            if (finalSize <= 0L) {
-                val message = "Published media size is invalid"
-                ErrorLogRecorder.recordPublicationFailure(
-                    "Regular",
-                    item.mId,
-                    message,
-                    "uri=$finalUri size=$finalSize",
-                    downloadTaskLogger
-                )
-                throw Error(message)
-            }
-            runCatching {
-                progressRepository.updateFinalMediaUri(item.mId, finalUri.toString())
-            }.onFailure { error ->
-                AppLogger.e("Regular: Unable to persist final media URI", error)
-            }
-            if (finalSource.scheme == "file") {
-                finalSource.path?.let(::File)?.parentFile?.deleteRecursively()
-            }
+            published = result
             finishWork(item.apply {
                 taskState = VideoTaskState.SUCCESS
                 filePath = target
                 lineInfo = "Download Success"
-                totalSize = finalSize
-                downloadSize = finalSize
+                totalSize = result.size
+                downloadSize = result.size
             })
-
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            AppLogger.e("Error during post-processing: ${e.message}", e)
+            AppLogger.e("Post-processing failed error=${e.javaClass.simpleName}")
+            lastFailure = null // Publication errors must never restart a network download.
             finishWork(item.also {
                 it.taskState = VideoTaskState.ERROR
                 it.errorMessage = e.message
@@ -341,10 +245,22 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         val taskId = inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)!!
         downloadTaskLogger.info(taskId, "Regular download started: ${taskItem.fileName}")
         val url = taskItem.url
+        if (execution?.checkpoint(status = VideoTaskState.PREPARE, force = true) != true) {
+            completeWork(Result.success())
+            return
+        }
         showProgress(taskItem.also { it.mId = taskId }, progressCached)
 
-        val tmpDir = fileUtil.tmpDir.resolve(taskId).apply { mkdirs() }
-        outputFileName = tmpDir.resolve(taskItem.fileName).toString()
+        val tmpDir = taskDirectory(fileUtil.tmpDir, taskId).apply { mkdirs() }
+        outputFileName = tmpDir.resolve(File(taskItem.fileName).name).toString()
+        val token = requireNotNull(execution).token
+        if (!downloadQueueManager.withActiveExecution(taskId, token) {
+                CustomFileDownloader.resetControls(File(requireNotNull(outputFileName)))
+            }
+        ) {
+            completeWork(Result.success())
+            return
+        }
         val fixedHeaders = if (restoredPayload != null) headers else decodeCookieHeader(headers)
         updateProgressInfoAndStartDownload(taskItem, taskId, url, fixedHeaders)
     }
@@ -352,7 +268,6 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
     private fun updateProgressInfoAndStartDownload(
         taskItem: VideoTaskItem, taskId: String, url: String, headers: Map<String, String>
     ) {
-        saveProgress(taskId, Progress(0, 0), VideoTaskState.PREPARE)
         val threadCount = sharedPrefHelper.getRegularDownloaderThreadCount()
         val okHttpClient = proxyOkHttpClient.getProxyDownloadOkHttpClient()
         val isForceStreamDownload = sharedPrefHelper.getIsForceStreamDownload()
@@ -364,7 +279,8 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
             okHttpClient,
             createDownloadListener(taskItem, taskId),
             isForceStreamDownload,
-            credentialOriginUrl = url
+            credentialOriginUrl = url,
+            controlsPrepared = true
         )
         activeDownloader = downloader
         try {
@@ -393,7 +309,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                     return
                 }
 
-                AppLogger.e("${e.message} Download Failed for $outputFileName", e)
+                AppLogger.e("Regular download failed error=${e.javaClass.simpleName}")
                 downloadTaskLogger.error(taskId, "Regular download failed: ${e.message}", e)
 
                 val taskState = when (e.message) {
@@ -412,7 +328,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                         it.mId = taskId
                         it.filePath = outputFileName
                     }
-                    AppLogger.d("HANDLING TASK SUCCESS IN FAILURE $item")
+                    AppLogger.d("Finishing stopped live task $taskId")
                     handleSuccessfulDownload(item, File(outputFileName!!))
                 } else if (taskState == VideoTaskState.PAUSE) {
                     val item = taskItem.also {
@@ -428,7 +344,7 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
                         it.errorMessage = e.message
                         it.mId = taskId
                     }
-                    AppLogger.d("HANDLING TASK EROR IN FAILURE $item")
+                    AppLogger.d("Handling failed task $taskId")
                     finishWork(item)
                 }
             }
@@ -464,10 +380,10 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
 
         progressCached = progress
 
-        val currentTime = Date().time
-        if (currentTime - lastSavedTime > PROGRESS_UPDATE_INTERVAL) {
-            lastSavedTime = currentTime
-
+        if (execution?.checkpoint(
+                downloaded = progress.currentBytes, total = progress.totalBytes, live = downloadTask.isLive
+            ) == true
+        ) {
             val taskItem = VideoTaskItem(downloadTask.url).also {
                 it.mId = downloadTask.mId.toString()
                 it.downloadSize = downloadTask.downloadSize
@@ -482,7 +398,6 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
 
 
             showProgress(taskItem, progress)
-            saveProgress(downloadTask.mId, progress, VideoTaskState.DOWNLOADING)
         }
     }
 
@@ -494,8 +409,11 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
             return
         }
 
-        val tmpFile = fileUtil.tmpDir.resolve(taskId).resolve(File(task.fileName).name)
-        CustomFileDownloader.cancel(tmpFile)
+        val tmpFile = taskDirectory(fileUtil.tmpDir, taskId).resolve(File(task.fileName).name)
+        val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
+        downloadQueueManager.withCanceledExecution(taskId, token) {
+            if (tmpFile.parentFile?.isDirectory == true) CustomFileDownloader.cancel(tmpFile)
+        }
 
         completeWork(Result.success())
 //        finishWork(task.also {
@@ -513,8 +431,11 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
             return
         }
 
-        val tmpFile = fileUtil.tmpDir.resolve(taskId).resolve(File(task.fileName).name)
-        CustomFileDownloader.pause(tmpFile)
+        val tmpFile = taskDirectory(fileUtil.tmpDir, taskId).resolve(File(task.fileName).name)
+        val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
+        downloadQueueManager.withPausedExecution(taskId, token) {
+            if (tmpFile.parentFile?.isDirectory == true) CustomFileDownloader.pause(tmpFile)
+        }
 
         completeWork(Result.success())
 //        finishWork(task.also {
@@ -527,10 +448,13 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
         val taskId = inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)
             ?: return finishWorkWithFailureTaskId(task)
 
-        val tmpFile = fileUtil.tmpDir.resolve(taskId).resolve(File(task.fileName).name)
+        val tmpFile = taskDirectory(fileUtil.tmpDir, taskId).resolve(File(task.fileName).name)
         outputFileName = tmpFile.path
         AppLogger.d("STOPPING AND SAVING>>>>  $tmpFile")
-        CustomFileDownloader.stopAndSave(tmpFile)
+        val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
+        downloadQueueManager.withActiveExecution(taskId, token) {
+            CustomFileDownloader.stopAndSave(tmpFile)
+        }
         completeWork(Result.success())
     }
 
@@ -572,86 +496,9 @@ class CustomRegularDownloaderWorker(appContext: Context, workerParams: WorkerPar
     private fun saveProgress(
         taskId: String, progress: Progress, downloadStatus: Int, infoLine: String = ""
     ) {
-        if (getDone() && downloadStatus == VideoTaskState.DOWNLOADING) {
-            AppLogger.d(
-                "saveProgress task returned cause DONE!!! $progress"
-            )
-            return
-        }
-
-        // 单条查询取代全表 blockingFirst，避免每秒全表阻塞读
-        val dbTask = progressRepository.getProgressInfoById(taskId) ?: return
-        if (dbTask.downloadStatus == VideoTaskState.SUCCESS) {
-            return
-        }
-
-        val isBytesNoTouch = progress.totalBytes <= 0L
-        val isNoTouchCurrent = progress.currentBytes == 0L
-
-        if (!isBytesNoTouch && (downloadStatus != VideoTaskState.ERROR)) {
-            dbTask.infoLine = infoLine
-            dbTask.progressTotal = progress.totalBytes
-        }
-
-        if (downloadStatus != VideoTaskState.SUCCESS) {
-            if (!isNoTouchCurrent) {
-                dbTask.progressDownloaded = progress.currentBytes
-            }
-        } else {
-            if (!isBytesNoTouch) {
-                dbTask.progressDownloaded = dbTask.progressTotal
-            }
-        }
-
-        dbTask.downloadStatus = downloadStatus
-        if (dbTask.logPath.isBlank()) {
-            dbTask.logPath = downloadTaskLogger.logPath(taskId)
-        }
-        if (downloadStatus == VideoTaskState.PREPARE ||
-            downloadStatus == VideoTaskState.START ||
-            downloadStatus == VideoTaskState.DOWNLOADING
-        ) {
-            dbTask.startedAt = dbTask.startedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
-        }
-        if (downloadStatus == VideoTaskState.ERROR || downloadStatus == VideoTaskState.ENOSPC) {
-            dbTask.lastError = infoLine
-        }
-        if (downloadStatus == VideoTaskState.SUCCESS ||
-            downloadStatus == VideoTaskState.ERROR ||
-            downloadStatus == VideoTaskState.ENOSPC ||
-            downloadStatus == VideoTaskState.CANCELED
-        ) {
-            dbTask.completedAt = System.currentTimeMillis()
-        }
-
-        val isLive =
-            dbTask.progressTotal == dbTask.progressDownloaded && downloadStatus == VideoTaskState.DOWNLOADING
-        if (dbTask.isLive != true && isLive) {
-            dbTask.isLive = true
-        }
-
-        if (getDone() && downloadStatus == VideoTaskState.DOWNLOADING) {
-            AppLogger.d(
-                "saveProgress task returned cause DONE!!! $progress"
-            )
-        } else {
-            // 按列更新：只覆盖进度/状态列，queuePosition 不被碰；
-            // fragments 原样回传（Regular 不使用分片），避免与队列重排互相整行覆盖
-            progressRepository.updateProgressFields(
-                id = dbTask.id,
-                downloaded = dbTask.progressDownloaded,
-                total = dbTask.progressTotal,
-                fragDownloaded = dbTask.fragmentsDownloaded,
-                fragTotal = dbTask.fragmentsTotal,
-                status = dbTask.downloadStatus,
-                infoLine = dbTask.infoLine,
-                startedAt = dbTask.startedAt,
-                completedAt = dbTask.completedAt,
-                lastError = dbTask.lastError,
-                logPath = dbTask.logPath,
-                isLive = dbTask.isLive
-            )
-        }
+        execution?.takeIf { it.id == taskId }?.checkpoint(
+            progress.currentBytes, progress.totalBytes, downloadStatus, infoLine, force = true
+        )
     }
 
     private fun decodeCookieHeader(headers: Map<String, String>): Map<String, String> {

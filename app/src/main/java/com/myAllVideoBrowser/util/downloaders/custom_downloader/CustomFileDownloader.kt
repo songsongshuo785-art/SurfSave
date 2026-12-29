@@ -50,6 +50,7 @@ class CustomFileDownloader(
     private val listener: DownloadListener?,
     private val isForceStreamDownloadMode: Boolean,
     private val credentialOriginUrl: String? = null,
+    private val controlsPrepared: Boolean = false,
 ) {
     private val executorService: ExecutorService = Executors.newFixedThreadPool(threadCount)
     private val isPaused = AtomicBoolean(false)
@@ -121,6 +122,11 @@ class CustomFileDownloader(
             return Helper.isSave(fileToSave)
         }
 
+        internal fun resetControls(file: File) {
+            Helper.unPause(file)
+            Helper.unStopAndSave(file)
+        }
+
         fun cancel(fileToCancel: File) {
             if (fileToCancel.isDirectory) {
                 throw Error("File is directory")
@@ -183,13 +189,11 @@ class CustomFileDownloader(
     }
 
     private fun downloadInternal() {
+        if (!controlsPrepared) resetControls(file)
         val resourceIdentity = inspectResource()
         activeResourceIdentity = resourceIdentity
         val contentSize = resourceIdentity.totalLength
         totalBytesAll.set(contentSize)
-
-        Helper.unPause(file)
-        Helper.unStopAndSave(file)
 
         RandomAccessFile(file, "rw").use { randomAccessFile ->
             val fileChannel = randomAccessFile.channel

@@ -31,6 +31,40 @@ interface ProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertAllProgressInfo(progressInfos: List<ProgressInfo>)
 
+    @Query(
+        """UPDATE ProgressInfo SET progressDownloaded = :downloaded, progressTotal = :total,
+            fragmentsDownloaded = :fragments, fragmentsTotal = :fragmentCount,
+            downloadStatus = :status, infoLine = :info, isLive = :live,
+            startedAt = CASE WHEN startedAt = 0 THEN :now ELSE startedAt END,
+            logPath = CASE WHEN logPath = '' THEN :logPath ELSE logPath END
+            WHERE id = :id AND executionToken = :token AND stopReason = 0
+            AND downloadStatus IN (1, 2, 3, 4) AND :status IN (1, 3)"""
+    )
+    fun checkpointExecution(
+        id: String, token: String, downloaded: Long, total: Long,
+        fragments: Int, fragmentCount: Int, live: Boolean, status: Int,
+        info: String, now: Long, logPath: String
+    ): Int
+
+    @Query(
+        """UPDATE ProgressInfo SET downloadStatus = :status,
+            queuedForLater = :later, completedAt = :completedAt, infoLine = :info,
+            lastError = CASE WHEN :status IN (6, 8) THEN :info ELSE '' END,
+            logPath = CASE WHEN logPath = '' THEN :logPath ELSE logPath END,
+            finalMediaUri = CASE WHEN :status = 5 THEN :finalUri ELSE finalMediaUri END,
+            mediaBindingTrusted = CASE WHEN :status = 5 THEN 1 ELSE mediaBindingTrusted END,
+            progressDownloaded = CASE WHEN :status = 5 THEN :finalSize ELSE progressDownloaded END,
+            progressTotal = CASE WHEN :status = 5 THEN :finalSize ELSE progressTotal END
+            WHERE id = :id AND executionToken = :token
+            AND ((:expected IS NULL AND downloadStatus IN (1, 2, 3, 4) AND stopReason = 0)
+                OR downloadStatus = :expected)
+            AND (:status != 5 OR (downloadStatus = 12 AND :finalSize > 0 AND :finalUri != ''))"""
+    )
+    fun transitionExecution(
+        id: String, token: String, expected: Int?, status: Int, info: String,
+        later: Boolean, completedAt: Long, logPath: String, finalUri: String, finalSize: Long
+    ): Int
+
     // 按列更新进度/状态：只覆盖下方列，queuePosition 等队列列不被碰，
     // 避免与队列重排的整行 REPLACE 互相覆盖（lost update）。
     @Query(

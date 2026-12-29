@@ -1,10 +1,10 @@
 package com.myAllVideoBrowser.util.downloaders
 
-import androidx.work.WorkManager
 import com.myAllVideoBrowser.DLApplication
 import com.myAllVideoBrowser.R
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
+import com.myAllVideoBrowser.data.repository.DownloadTransition
 import com.myAllVideoBrowser.data.repository.ProgressRepository
 import com.myAllVideoBrowser.util.DownloadFilenameTemplate
 import com.myAllVideoBrowser.util.FileUtil
@@ -28,6 +28,13 @@ class DownloadQueueManager @Inject constructor(
     private val engineRouter: DownloadEngineRouter,
     private val taskLogger: DownloadTaskLogger
 ) {
+    internal val writers = DownloadExecutionWriters()
+
+    private fun transition(task: ProgressInfo, change: DownloadTransition): Boolean =
+        progressRepository.transitionExecution(
+            task.id, task.executionToken, change, task.logPath.ifBlank { taskLogger.logPath(task.id) }
+        ).accepted()
+
     sealed class EnqueueResult {
         data class Accepted(val task: ProgressInfo, val startedNow: Boolean) : EnqueueResult()
         data class Duplicate(
@@ -89,41 +96,38 @@ class DownloadQueueManager @Inject constructor(
     fun scheduleNext(): List<ProgressInfo> = scheduleNextLocked()
 
     @Synchronized
-    fun pause(taskId: String) {
+    fun pause(taskId: String) = pauseOrDefer(taskId, false)
+
+    @Synchronized
+    fun markLater(taskId: String) = pauseOrDefer(taskId, true)
+
+    private fun pauseOrDefer(taskId: String, later: Boolean) {
         val task = progressRepository.getProgressInfoById(taskId) ?: return
+        if (!task.isActive && task.downloadStatus !in setOf(VideoTaskState.PENDING, VideoTaskState.PAUSE)) return
+        writers.checkpoint(task)
+        val logPath = task.logPath.ifBlank { taskLogger.logPath(taskId) }
         if (task.isYtDlpTask && task.isActive) {
-            val logPath = task.logPath.ifBlank { taskLogger.logPath(taskId) }
             if (progressRepository.requestYtDlpPause(
-                    taskId,
-                    task.executionToken,
-                    YoutubeDlStopReason.PAUSE,
-                    false,
-                    "Pausing",
-                    logPath
-                ) == 1
+                    taskId, task.executionToken, YoutubeDlStopReason.PAUSE, later,
+                    if (later) "Saving for later" else "Pausing", logPath
+                ).accepted()
             ) {
-                taskLogger.info(task.id, "Pause requested for yt-dlp execution")
+                taskLogger.info(task.id, "Pause requested for yt-dlp execution later=$later")
                 progressRepository.getProgressInfoById(taskId)?.let {
                     runEngineControl(it, "pause") { engineRouter.pause(application, it) }
                 }
             }
             return
         }
-        val paused = task.copy(
-            downloadStatus = VideoTaskState.PAUSE,
-            queuedForLater = false,
-            infoLine = "Paused"
-        ).withLogPath()
-        // 只更新队列状态列，不覆盖 Worker 正在写的进度列；logPath blank 时补，保持错误详情契约
-        progressRepository.updateQueueState(
-            taskId,
-            VideoTaskState.PAUSE,
-            false,
-            "Paused",
-            task.logPath.ifBlank { taskLogger.logPath(taskId) }
-        )
-        taskLogger.info(task.id, "Paused download")
+
+        val info = if (later) "Saved for later" else "Paused"
+        val expected = task.downloadStatus.takeUnless { task.isActive }
+        if (!transition(task, DownloadTransition(expected, VideoTaskState.PAUSE, info, later))) return
+        taskLogger.info(task.id, info)
         if (task.isActive) {
+            val paused = task.copy(
+                downloadStatus = VideoTaskState.PAUSE, queuedForLater = later, infoLine = info, logPath = logPath
+            )
             runEngineControl(paused, "pause") { engineRouter.pause(application, paused) }
         }
         scheduleNextLocked()
@@ -163,33 +167,23 @@ class DownloadQueueManager @Inject constructor(
                 }
                 return
             }
-            if (progressRepository.resumeYtDlp(
-                    taskId,
-                    newPosition,
-                    logPath
-                ) == 1
-            ) {
-                taskLogger.info(task.id, "Resumed yt-dlp download into queue")
-                scheduleNextLocked()
-            }
-            return
         }
-        // 队列状态 + 位置按列更新，不覆盖进度列；logPath blank 时补
-        progressRepository.updateQueueState(
-            taskId,
-            VideoTaskState.PENDING,
-            false,
-            "Queued",
-            task.logPath.ifBlank { taskLogger.logPath(taskId) }
-        )
-        progressRepository.updateQueuePosition(taskId, newPosition)
-        taskLogger.info(task.id, "Resumed download into queue")
-        scheduleNextLocked()
+
+        // The existing resume CAS clears the previous execution token and stale publication paths.
+        if (progressRepository.resumeYtDlp(
+                taskId, newPosition, task.logPath.ifBlank { taskLogger.logPath(taskId) }
+            ).accepted()
+        ) {
+            taskLogger.info(task.id, "Resumed download into queue")
+            scheduleNextLocked()
+        }
     }
 
     @Synchronized
     fun cancel(taskId: String, removeFile: Boolean) {
         val task = progressRepository.getProgressInfoById(taskId) ?: return
+        if (task.downloadStatus == VideoTaskState.FINALIZING) return
+        writers.checkpoint(task)
         taskLogger.info(task.id, "Canceled download removeFile=$removeFile")
         if (task.isYtDlpTask) {
             val token = task.executionToken.ifBlank { UUID.randomUUID().toString() }
@@ -207,16 +201,44 @@ class DownloadQueueManager @Inject constructor(
             }
             return
         }
+        val expected = task.downloadStatus.takeUnless { task.isActive }
+        if (!transition(task, DownloadTransition(expected, VideoTaskState.CANCELED, "Canceled"))) return
         if (task.isActive || task.downloadStatus == VideoTaskState.PAUSE) {
             runEngineControl(task, "cancel") { engineRouter.cancel(application, task, removeFile) }
         }
-        progressRepository.deleteProgressInfo(task)
+        progressRepository.deleteCommittedYtDlpCanceled(task.id, task.executionToken).accepted()
         scheduleNextLocked()
+    }
+
+    @Synchronized
+    internal fun withActiveExecution(taskId: String, token: String, action: () -> Unit): Boolean {
+        val row = progressRepository.getProgressInfoById(taskId) ?: return false
+        if (row.executionToken != token || !row.isActive || row.stopReason != 0) return false
+        action()
+        return true
+    }
+
+    @Synchronized
+    internal fun withPausedExecution(taskId: String, token: String, action: () -> Unit): Boolean {
+        val row = progressRepository.getProgressInfoById(taskId) ?: return false
+        if (row.executionToken != token || row.downloadStatus != VideoTaskState.PAUSE) return false
+        action()
+        return true
+    }
+
+    /** Do not let delayed file controls affect a re-created task with the same ID. */
+    @Synchronized
+    internal fun withCanceledExecution(taskId: String, token: String, action: () -> Unit) {
+        val row = progressRepository.getProgressInfoById(taskId)
+        if (row == null || row.executionToken == token && row.downloadStatus == VideoTaskState.CANCELED) {
+            action()
+        }
     }
 
     @Synchronized
     fun stopAndSave(taskId: String) {
         val task = progressRepository.getProgressInfoById(taskId) ?: return
+        writers.checkpoint(task)
         taskLogger.info(task.id, "Stop and save requested")
         if (task.isYtDlpTask) {
             val logPath = task.logPath.ifBlank { taskLogger.logPath(task.id) }
@@ -236,47 +258,6 @@ class DownloadQueueManager @Inject constructor(
             return
         }
         runEngineControl(task, "stop-and-save") { engineRouter.stopAndSave(application, task) }
-    }
-
-    @Synchronized
-    fun markLater(taskId: String) {
-        val task = progressRepository.getProgressInfoById(taskId) ?: return
-        if (task.isYtDlpTask && task.isActive) {
-            val logPath = task.logPath.ifBlank { taskLogger.logPath(task.id) }
-            if (progressRepository.requestYtDlpPause(
-                    task.id,
-                    task.executionToken,
-                    YoutubeDlStopReason.PAUSE,
-                    true,
-                    "Saving for later",
-                    logPath
-                ) == 1
-            ) {
-                taskLogger.info(task.id, "Move to later requested for yt-dlp execution")
-                progressRepository.getProgressInfoById(task.id)?.let {
-                    runEngineControl(it, "pause") { engineRouter.pause(application, it) }
-                }
-            }
-            return
-        }
-        val later = task.copy(
-            downloadStatus = VideoTaskState.PAUSE,
-            queuedForLater = true,
-            infoLine = "Saved for later"
-        ).withLogPath()
-        // 只更新队列状态列，不覆盖进度列；logPath blank 时补
-        progressRepository.updateQueueState(
-            taskId,
-            VideoTaskState.PAUSE,
-            true,
-            "Saved for later",
-            task.logPath.ifBlank { taskLogger.logPath(taskId) }
-        )
-        taskLogger.info(task.id, "Moved download to later")
-        if (task.isActive) {
-            runEngineControl(later, "pause") { engineRouter.pause(application, later) }
-        }
-        scheduleNextLocked()
     }
 
     @Synchronized
@@ -301,16 +282,24 @@ class DownloadQueueManager @Inject constructor(
 
     @Synchronized
     fun onTaskTerminal(taskId: String, taskState: Int, errorMessage: String? = null) {
-        markTerminalLocked(taskId, taskState, errorMessage)
-        if (taskState == VideoTaskState.PAUSE || taskState.isTerminal()) {
-            scheduleNextLocked()
+        // Compatibility for pre-token integrations. Never overwrite a freshly claimed row.
+        val task = progressRepository.getProgressInfoById(taskId) ?: return
+        if (task.executionToken.isNotEmpty()) return
+        if (taskState != VideoTaskState.PAUSE && !taskState.isTerminal()) return
+        if (task.downloadStatus != taskState) {
+            if (!task.isActive || taskState == VideoTaskState.SUCCESS) return
+            val message = DownloadTaskLogger.redact(errorMessage.orEmpty().ifBlank { task.infoLine })
+            if (!transition(task, DownloadTransition(null, taskState, message))) return
         }
+        scheduleNextLocked()
     }
 
     @Synchronized
-    fun onYtDlpTerminal() {
+    fun onExecutionCommitted() {
         scheduleNextLocked()
     }
+
+    fun onYtDlpTerminal() = onExecutionCommitted()
 
     /**
      * 控制类动作（pause / cancel / stop-and-save / mark-later）不得因为数据损坏把界面炸掉。
@@ -342,143 +331,34 @@ class DownloadQueueManager @Inject constructor(
      */
     @Synchronized
     fun reconcileOrphans(): List<String> {
-        val candidates = progressRepository.getProgressInfosOnce()
-            .filter { it.occupiesQueueSlot && it.engineKind != DownloadEngineKind.YTDLP }
-        if (candidates.isEmpty()) {
-            return emptyList()
-        }
-
+        val recovery = DownloadRecovery(application, fileUtil, taskLogger)
         val resumed = mutableListOf<String>()
         var changed = false
-        candidates.forEach { task ->
-            if (workStillActive(task)) {
-                taskLogger.info(
-                    task.id,
-                    "Startup reconciliation: worker is still scheduled, skipping status ${task.downloadStatus}"
-                )
-                return@forEach
+        progressRepository.getProgressInfosOnce()
+            .filter { it.occupiesQueueSlot && it.engineKind != DownloadEngineKind.YTDLP }
+            .forEach { task ->
+                val change = recovery.inspect(task) ?: return@forEach
+                if (!transition(task, change)) return@forEach
+                changed = true
+                if (change.status == VideoTaskState.PENDING) resumed += task.id
+                if (change.status.isFailure()) {
+                    taskLogger.error(task.id, change.info)
+                } else {
+                    taskLogger.info(task.id, "Startup recovery status=${change.status}")
+                }
             }
-
-            val logPath = task.logPath.ifBlank { taskLogger.logPath(task.id) }
-            // 用户明确放在“稍后”的任务不自动起跑，但必须把槽位释放掉。
-            val decision = if (task.queuedForLater &&
-                orphanRecoveryDecision(task.downloadStatus) == OrphanRecoveryDecision.RESUME
-            ) {
-                OrphanRecoveryDecision.MARK_PAUSED
-            } else {
-                orphanRecoveryDecision(task.downloadStatus)
-            }
-
-            when (decision) {
-                OrphanRecoveryDecision.RESUME -> {
-                    progressRepository.updateQueueState(
-                        task.id,
-                        VideoTaskState.PENDING,
-                        false,
-                        "Queued",
-                        logPath
-                    )
-                    resumed += task.id
-                    changed = true
-                    taskLogger.info(
-                        task.id,
-                        "Startup reconciliation: resumed orphaned download from status ${task.downloadStatus}"
-                    )
-                }
-
-                OrphanRecoveryDecision.MARK_PAUSED -> {
-                    progressRepository.updateQueueState(
-                        task.id,
-                        VideoTaskState.PAUSE,
-                        task.queuedForLater,
-                        "Paused",
-                        logPath
-                    )
-                    changed = true
-                    taskLogger.info(task.id, "Startup reconciliation: restored interrupted pause")
-                }
-
-                OrphanRecoveryDecision.MARK_CANCELED -> {
-                    progressRepository.updateQueueState(
-                        task.id,
-                        VideoTaskState.CANCELED,
-                        false,
-                        "Canceled",
-                        logPath
-                    )
-                    changed = true
-                    taskLogger.info(task.id, "Startup reconciliation: finished interrupted cancel")
-                }
-
-                OrphanRecoveryDecision.MARK_ERROR -> {
-                    val reason = "Interrupted while publishing the file; the app was upgraded mid-download."
-                    progressRepository.updateQueueState(
-                        task.id,
-                        VideoTaskState.ERROR,
-                        false,
-                        reason,
-                        logPath
-                    )
-                    changed = true
-                    taskLogger.error(task.id, "Startup reconciliation: $reason")
-                }
-
-                OrphanRecoveryDecision.SKIP -> Unit
-            }
-        }
-
-        if (changed) {
-            scheduleNextLocked()
-        }
+        if (changed) scheduleNextLocked()
         return resumed
     }
 
-    /**
-     * 该任务的 WorkManager 作业是否还在排队/运行中。
-     *
-     * 查询失败时宁可“漏恢复”也不能“双启动”：Custom/SuperX 的 unique work 都是 REPLACE，
-     * 盲目重发会把还活着的 Worker 取消掉。
-     */
-    private fun workStillActive(task: ProgressInfo): Boolean {
-        return try {
-            WorkManager.getInstance(application)
-                .getWorkInfosForUniqueWork(task.videoInfo.id)
-                .get()
-                .any { !it.state.isFinished }
-        } catch (error: Throwable) {
-            taskLogger.warn(
-                task.id,
-                "Unable to inspect WorkManager state during startup reconciliation",
-                error
-            )
-            true
-        }
-    }
-
-    // 只更新终态并落库，不触发调度。供 scheduleNextLocked 在 forEach 内 catch 使用，
-    // 避免 catch 内递归调度导致外层 forEach 旧快照里的后续任务被重复启动。
-    private fun markTerminalLocked(taskId: String, taskState: Int, errorMessage: String?) {
-        val task = progressRepository.getProgressInfoById(taskId) ?: return
-        val now = System.currentTimeMillis()
-        val finalError = errorMessage.orEmpty().ifBlank {
-            if (taskState == VideoTaskState.ERROR || taskState == VideoTaskState.ENOSPC) {
-                task.infoLine
-            } else {
-                ""
-            }
-        }
-        val updated = task.copy(
-            downloadStatus = taskState,
-            completedAt = if (taskState.isTerminal()) now else task.completedAt,
-            lastError = if (taskState.isFailure()) finalError else task.lastError,
-            queuedForLater = if (taskState == VideoTaskState.PAUSE) task.queuedForLater else false,
-            logPath = task.logPath.ifBlank { taskLogger.logPath(task.id) }
-        )
-        progressRepository.saveProgressInfo(updated)
-        if (taskState.isFailure()) {
-            taskLogger.error(taskId, "Download failed: ${finalError.ifBlank { "Unknown error" }}")
-        } else {
-            taskLogger.info(taskId, "Download finished with state $taskState")
+    /** WorkManager may re-dispatch a worker that died between file publication and Room commit. */
+    @Synchronized
+    internal fun recoverRedispatchedPublication(task: ProgressInfo) {
+        if (task.isYtDlpTask || writers.owns(task) || task.downloadStatus != VideoTaskState.FINALIZING) return
+        val result = DownloadRecovery(application, fileUtil, taskLogger).recoverPublication(task)
+        if (transition(task, result)) {
+            taskLogger.info(task.id, "Recovered re-dispatched publication status=${result.status}")
+            scheduleNextLocked()
         }
     }
 
@@ -493,30 +373,21 @@ class DownloadQueueManager @Inject constructor(
         val nextTasks = allTasks
             .filter { it.downloadStatus == VideoTaskState.PENDING && !it.queuedForLater }
             .queueSorted()
-            .take(openSlots)
-
         val now = System.currentTimeMillis()
-        var anyStartFailed = false
+        var remaining = openSlots
         val startedSuccessfully = mutableListOf<ProgressInfo>()
-        nextTasks.forEach { task ->
+        for (task in nextTasks) {
+            if (remaining == 0) break
             val shouldResume = task.startedAt > 0L ||
                 task.progressDownloaded > 0L ||
                 task.progressTotal > 0L
             val logPath = task.logPath.ifBlank { taskLogger.logPath(task.id) }
-            val started = if (task.isYtDlpTask) {
-                val token = UUID.randomUUID().toString()
-                if (progressRepository.claimYtDlpExecution(task.id, token, now, logPath) != 1) {
-                    return@forEach
-                }
-                progressRepository.getProgressInfoById(task.id) ?: return@forEach
-            } else {
-                task.copy(
-                    downloadStatus = VideoTaskState.PREPARE,
-                    executionToken = UUID.randomUUID().toString(),
-                    startedAt = if (task.startedAt == 0L) now else task.startedAt,
-                    logPath = logPath
-                ).also(progressRepository::saveProgressInfo)
+            val token = UUID.randomUUID().toString()
+            if (!progressRepository.claimYtDlpExecution(task.id, token, now, logPath).accepted()) {
+                continue
             }
+            val started = progressRepository.getProgressInfoById(task.id)
+                ?.takeIf { it.executionToken == token && it.isActive } ?: continue
             taskLogger.info(started.id, if (shouldResume) "Resuming queued download" else "Starting queued download")
             try {
                 if (shouldResume) {
@@ -525,31 +396,19 @@ class DownloadQueueManager @Inject constructor(
                     engineRouter.start(application, started)
                 }
                 startedSuccessfully += started
+                remaining--
             } catch (e: Throwable) {
-                // 引擎启动失败：仅标记终态（不在此处递归调度），避免外层 forEach 旧快照里的
-                // 后续任务在递归 scheduleNextLocked 中被启动后又被本循环重复启动
-                taskLogger.error(started.id, "Failed to start download, marking ERROR", e)
-                val error = "Failed to start: ${e.message ?: "unknown"}"
-                if (started.isYtDlpTask) {
-                    progressRepository.commitYtDlpError(
-                        started.id,
-                        started.executionToken,
-                        System.currentTimeMillis(),
-                        error
-                    )
-                } else {
-                    markTerminalLocked(started.id, VideoTaskState.ERROR, error)
+                taskLogger.error(started.id, "Failed to start download", e)
+                val error = DownloadTaskLogger.redact("Failed to start: ${e.message ?: "unknown"}")
+                if (!progressRepository.commitYtDlpError(
+                        started.id, started.executionToken, System.currentTimeMillis(), error
+                    ).accepted()
+                ) {
+                    // A control or new owner won. It still owns the slot until its own terminal path.
+                    remaining--
                 }
-                anyStartFailed = true
             }
         }
-
-        // 本轮有启动失败 → 其释放的并发槽位在循环结束后统一推进一次；
-        // 此时 forEach 已结束，不会再触碰旧快照，因此不会重复启动后续任务
-        if (anyStartFailed) {
-            scheduleNextLocked()
-        }
-
         return startedSuccessfully
     }
 
@@ -609,12 +468,6 @@ class DownloadQueueManager @Inject constructor(
         return (tasks.maxOfOrNull { it.queuePosition } ?: 0L) + 1L
     }
 
-    private fun ProgressInfo.withLogPath(): ProgressInfo {
-        return if (logPath.isBlank()) copy(logPath = taskLogger.logPath(id)) else this
-    }
-
-    // 引擎判据的唯一来源：与 DownloadEngineRouter / 启动对账 / 指纹保持一致。
-    // 绝不能再写 !videoInfo.isRegularDownload && !videoInfo.isDetectedBySuperX。
     private val ProgressInfo.engineKind: DownloadEngineKind
         get() = DownloadEngineKindResolver.kindOf(this)
 

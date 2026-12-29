@@ -3,14 +3,12 @@ package com.myAllVideoBrowser.util.downloaders.super_x_downloader
 import android.content.Context
 import android.text.format.Formatter
 import android.util.Base64
-import androidx.core.net.toUri
 import androidx.work.WorkerParameters
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.DiagnosticLogRedaction
-import com.myAllVideoBrowser.util.DownloadedMediaValidator
-import com.myAllVideoBrowser.util.ErrorLogRecorder
-import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.downloaders.DownloadEngineKind
+import com.myAllVideoBrowser.util.downloaders.DownloadPublication
+import com.myAllVideoBrowser.util.downloaders.clearTaskDirectory
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.GenericDownloader
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
@@ -21,6 +19,7 @@ import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.HlsDow
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.HlsLiveDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdDownloader
 import com.myAllVideoBrowser.util.downloaders.super_x_downloader.strategy.MpdLiveDownloader
+import com.myAllVideoBrowser.util.downloaders.taskDirectory
 import com.myAllVideoBrowser.util.hls_parser.HlsPlaylistParser
 import com.myAllVideoBrowser.util.hls_parser.MpdPlaylistParser
 import com.myAllVideoBrowser.util.media.DownloadStrategy
@@ -54,7 +53,8 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         action: String, task: VideoTaskItem, headers: Map<String, String>, isFileRemove: Boolean
     ) {
         taskId = task.mId ?: inputData.getString(GenericDownloader.Constants.TASK_ID_KEY)!!
-        val downloadDir = fileUtil.tmpDir.resolve(taskId)
+        val downloadDir = taskDirectory(fileUtil.tmpDir, taskId)
+        val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
 
         val controller = FileBasedDownloadController(downloadDir)
         activeControllers.add(controller)
@@ -62,26 +62,32 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         try {
             when (action) {
                 GenericDownloader.DownloaderActions.DOWNLOAD, GenericDownloader.DownloaderActions.RESUME -> {
-                    controller.start()
-                    startDownload(task, headers)
+                    if (execution?.checkpoint(status = VideoTaskState.PREPARE, force = true) != true) {
+                        completeWork(Result.success())
+                        return
+                    }
+                    if (downloadQueueManager.withActiveExecution(taskId, token, controller::start)) {
+                        startDownload(task, headers)
+                    } else {
+                        completeWork(Result.success())
+                    }
                 }
 
                 GenericDownloader.DownloaderActions.CANCEL -> {
                     AppLogger.d("HLS: Cancel action received for task $taskId. Creating flag file.")
                     val isWorkerRunning =
                         GenericDownloader.isWorkScheduled(applicationContext, taskId)
+                    downloadQueueManager.withCanceledExecution(taskId, token, controller::requestCancel)
                     if (isWorkerRunning) {
-                        controller.requestCancel()
                         completeWork(Result.success())
                     } else {
-                        controller.requestCancel()
                         finishWork(task.also { it.taskState = VideoTaskState.CANCELED })
                     }
                 }
 
                 GenericDownloader.DownloaderActions.PAUSE -> {
                     AppLogger.d("HLS: Pause action received for task $taskId. Creating flag file.")
-                    controller.requestPause()
+                    downloadQueueManager.withPausedExecution(taskId, token, controller::requestPause)
                     completeWork(Result.success())
                 }
 
@@ -92,9 +98,13 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
                     if (isWorkerRunning) {
                         AppLogger.d("HLS (Live): Worker is active. Signaling it to stop and save.")
-                        controller.requestStopAndSave()
+                        downloadQueueManager.withActiveExecution(taskId, token, controller::requestStopAndSave)
                         completeWork(Result.success()) // Acknowledge the request
                     } else {
+                        if (execution?.checkpoint(status = VideoTaskState.PREPARE, live = true, force = true) != true) {
+                            completeWork(Result.success())
+                            return
+                        }
                         AppLogger.d("SuperX (Live): No active worker found. Starting a merge-only job.")
                         when {
                             !isLiveInput -> {
@@ -122,7 +132,14 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                 }
             }
         } catch (e: IOException) {
-            finishWorkWithFailureTaskId(task)
+            if (action == GenericDownloader.DownloaderActions.DOWNLOAD ||
+                action == GenericDownloader.DownloaderActions.RESUME
+            ) {
+                initializationFailed(e)
+                completeWork(Result.failure())
+            } else {
+                completeWork(Result.retry())
+            }
             AppLogger.e("SuperX: Failed to create state flag file error=${DiagnosticLogRedaction.errorType(e)}")
         }
     }
@@ -170,7 +187,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         mergeOnly: Boolean = false
     ) {
         AppLogger.d("HLS (Live): Delegating download for task $taskId to HlsLiveDownloader strategy.")
-        val hlsTmpDir = fileUtil.tmpDir.resolve(taskId)
+        val hlsTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
         val controller = FileBasedDownloadController(hlsTmpDir)
         activeControllers.add(controller)
         controller.start()
@@ -327,7 +344,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
     private fun startMpdDownload(task: VideoTaskItem, headers: Map<String, String>) {
         AppLogger.d("MPD: Delegating download for task $taskId to MpdDownloader strategy.")
-        val mpdTmpDir = fileUtil.tmpDir.resolve(taskId)
+        val mpdTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
         val controller = FileBasedDownloadController(mpdTmpDir)
         activeControllers.add(controller)
         controller.start()
@@ -415,7 +432,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         mergeOnly: Boolean = false
     ) {
         AppLogger.d("MPD (Live): Delegating download for task $taskId to MpdLiveDownloader strategy.")
-        val mpdTmpDir = fileUtil.tmpDir.resolve(taskId)
+        val mpdTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
         val controller = FileBasedDownloadController(mpdTmpDir)
         activeControllers.add(controller)
         controller.start()
@@ -578,7 +595,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
     private fun startHlsDownload(task: VideoTaskItem, headers: Map<String, String>) {
         AppLogger.d("HLS: Delegating download for task $taskId to HlsDownloader strategy.")
-        val hlsTmpDir = fileUtil.tmpDir.resolve(taskId)
+        val hlsTmpDir = taskDirectory(fileUtil.tmpDir, taskId)
         val controller = FileBasedDownloadController(hlsTmpDir)
         activeControllers.add(controller)
         controller.start()
@@ -765,19 +782,52 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         try {
             AppLogger.d("FFmpeg: Finishing work for task $taskId with state ${item.taskState}")
 
-            handleTaskCompletion(item)
-            downloadQueueManager.onTaskTerminal(taskId, item.taskState, item.errorMessage ?: item.lineInfo)
-
-            val notificationData = notificationsHelper.createNotificationBuilder(item.also {
-                if (item.taskState == VideoTaskState.SUCCESS) {
-                    it.lineInfo = "Success"
+            if (item.taskState == VideoTaskState.CANCELED) {
+                val token = inputData.getString(GenericDownloader.Constants.EXECUTION_TOKEN_KEY).orEmpty()
+                downloadQueueManager.withCanceledExecution(taskId, token) {
+                    if (!clearTaskDirectory(fileUtil.tmpDir, taskId)) {
+                        downloadTaskLogger.warn(taskId, "Keeping unverified task directory")
+                    }
                 }
-            })
-            showNotificationFinal(notificationData.first, notificationData.second)
+                completeWork(Result.success())
+                return
+            }
+            val writer = execution
+            if (writer == null || writer.id != taskId) {
+                completeWork(Result.success())
+                return
+            }
 
-            val result =
-                if (item.taskState == VideoTaskState.ERROR) Result.failure() else Result.success()
-            completeWork(result)
+            var published: DownloadPublication.Published? = null
+            if (item.taskState == VideoTaskState.SUCCESS) {
+                try {
+                    val name = File(item.fileName.orEmpty()).name.ifBlank { "download.mp4" }
+                    val target = fileUtil.uniqueMediaTarget(applicationContext, File(fileUtil.folderDir, name))
+                    val source = File(requireNotNull(item.filePath) { "Missing download output" })
+                    published = DownloadPublication(
+                        applicationContext, fileUtil, downloadTaskLogger, "SuperX"
+                    ).publish(writer, source, target, item.isLive)
+                    if (published == null) {
+                        completeWork(Result.success())
+                        return
+                    }
+                    item.filePath = published.target.path
+                    item.totalSize = published.size
+                    item.downloadSize = published.size
+                    item.errorMessage = null
+                    item.lineInfo = "Success"
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    item.taskState = VideoTaskState.ERROR
+                    item.errorMessage = error.message ?: "Media publication failed"
+                }
+            }
+            val committed = commitTerminal(item, published)
+            val failed = item.taskState == VideoTaskState.ERROR || item.taskState == VideoTaskState.ENOSPC
+            completeWork(if (committed && failed) Result.failure() else Result.success())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Throwable) {
             AppLogger.e("SuperX: Finishing task $taskId failed error=${DiagnosticLogRedaction.errorType(e)}")
             downloadTaskLogger.error(taskId, "SuperX download finish failed", e)
@@ -793,177 +843,6 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
     override fun afterDone() {
         activeControllers.clear()
         workerScope.cancel()
-    }
-
-    private fun handleTaskCompletion(item: VideoTaskItem) {
-        val finalProgress = Progress(item.downloadSize, item.totalSize)
-
-        when (item.taskState) {
-            VideoTaskState.CANCELED -> {
-                // for cancellation path should be specified separately
-                val taskDir = fileUtil.tmpDir.resolve(taskId)
-                AppLogger.d("Task cancelled by user, removing task's dir: $taskDir")
-                taskDir.deleteRecursively()
-                saveProgress(item.mId, finalProgress, item.taskState, "Canceled")
-            }
-
-            VideoTaskState.SUCCESS -> {
-                val sourcePath = item.filePath?.let(::File)
-                if (sourcePath == null || !sourcePath.isFile) {
-                    markPublicationError(
-                        item,
-                        finalProgress,
-                        "Downloaded source is not available for publication"
-                    )
-                    return
-                }
-                val requestedName = File(item.fileName.orEmpty()).name.ifBlank { "download.mp4" }
-                val targetFile = fileUtil.uniqueMediaTarget(
-                    applicationContext,
-                    File(fileUtil.folderDir, requestedName)
-                )
-                val targetPath = targetFile.path
-                val from = sourcePath.toUri()
-                val to = targetFile.toUri()
-                AppLogger.d("MOVING FILE $from to -> $to")
-                saveProgress(
-                    item.mId,
-                    finalProgress,
-                    VideoTaskState.PREPARE,
-                    "Downloaded, moving...",
-                    isLive = item.isLive
-                )
-                val fileMovedResult = try {
-                    fileUtil.moveMediaWithReason(applicationContext, from, to)
-                } catch (error: Throwable) {
-                    markPublicationError(
-                        item, finalProgress, "Error moving file", error
-                    )
-                    return
-                }
-                if (!fileMovedResult.ok) {
-                    val detail = fileMovedResult.detail?.takeIf { it.isNotBlank() }
-                        ?: fileMovedResult.reason ?: "Error moving file"
-                    markPublicationError(
-                        item,
-                        finalProgress,
-                        fileMovedResult.reason ?: "Error moving file",
-                        detail = detail
-                    )
-                    return
-                }
-
-                val finalUri = try {
-                    fileUtil.resolveMediaUri(applicationContext, targetFile)
-                } catch (error: Throwable) {
-                    markPublicationError(
-                        item,
-                        finalProgress,
-                        "Published media URI is unavailable",
-                        error
-                    )
-                    return
-                }
-                if (finalUri == null) {
-                    markPublicationError(item, finalProgress, "Published media URI is missing")
-                    return
-                }
-
-                val validationError = try {
-                    DownloadedMediaValidator.validate(
-                        applicationContext,
-                        finalUri,
-                        item.isLive
-                    )
-                } catch (error: Throwable) {
-                    markPublicationError(
-                        item,
-                        finalProgress,
-                        "Downloaded media validation failed",
-                        error
-                    )
-                    return
-                }
-                if (validationError != null) {
-                    markPublicationError(item, finalProgress, validationError)
-                    return
-                }
-
-                val finalSize = try {
-                    fileUtil.getContentLength(applicationContext, finalUri)
-                } catch (error: Throwable) {
-                    markPublicationError(
-                        item,
-                        finalProgress,
-                        "Published media size is unavailable",
-                        error
-                    )
-                    return
-                }
-                if (finalSize <= 0L) {
-                    markPublicationError(item, finalProgress, "Published media size is invalid")
-                    return
-                }
-
-                runCatching {
-                    progressRepository.updateFinalMediaUri(item.mId, finalUri.toString())
-                }.onFailure { error ->
-                    AppLogger.e("SuperX: Unable to persist final media URI error=${DiagnosticLogRedaction.errorType(error)}")
-                }
-                AppLogger.d("SuperX: File moved and validated successfully at $finalUri")
-                sourcePath.parentFile?.deleteRecursively()
-                item.filePath = targetPath
-                item.totalSize = finalSize
-                item.downloadSize = finalSize
-                item.errorMessage = null
-                val successProgress = Progress(finalSize, finalSize)
-                saveProgress(
-                    item.mId,
-                    successProgress,
-                    VideoTaskState.SUCCESS,
-                    "Success",
-                    isLive = item.isLive
-                )
-            }
-
-            else -> { // ERROR state
-                AppLogger.d("SuperX: Task failed with error: ${item.errorMessage}  ${item.taskState}")
-                downloadTaskLogger.error(item.mId, "SuperX download failed: ${item.errorMessage ?: "Unknown error"}")
-                saveProgress(
-                    item.mId,
-                    finalProgress,
-                    item.taskState,
-                    item.errorMessage ?: "Unknown Superx Error"
-                )
-            }
-        }
-    }
-
-    private fun markPublicationError(
-        item: VideoTaskItem,
-        progress: Progress,
-        message: String,
-        cause: Throwable? = null,
-        detail: String? = null
-    ) {
-        AppLogger.e("SuperX publication failed error=${DiagnosticLogRedaction.errorType(cause)}")
-        ErrorLogRecorder.recordPublicationFailure(
-            engine = "SuperX",
-            taskId = item.mId,
-            message = message,
-            detail = detail,
-            taskLogger = downloadTaskLogger,
-            throwable = cause
-        )
-        item.taskState = VideoTaskState.ERROR
-        item.errorMessage = message
-        saveProgress(
-            item.mId,
-            progress,
-            VideoTaskState.ERROR,
-            message,
-            isLive = item.isLive
-        )
     }
 
     private fun showProgress(taskItem: VideoTaskItem, progress: Progress) {
@@ -1008,67 +887,6 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         showLongRunningNotificationAsync(notificationData.first, notificationData.second)
     }
 
-    private fun saveProgress(
-        taskId: String,
-        progress: Progress,
-        downloadStatus: Int,
-        infoLine: String = "",
-        isLive: Boolean = false,
-    ) {
-        if (getDone() && downloadStatus == VideoTaskState.DOWNLOADING) {
-            return
-        }
-        // 单条查询取代全表 blockingFirst；SuperX 的 taskId 即 ProgressInfo.id（见 TASK_ID_KEY=videoInfo.id）
-        val dbTask = progressRepository.getProgressInfoById(taskId) ?: return
-        if (dbTask.downloadStatus == VideoTaskState.SUCCESS) {
-            return
-        }
-        if (downloadStatus == VideoTaskState.CANCELED || dbTask.downloadStatus == VideoTaskState.CANCELED) {
-            progressRepository.deleteProgressInfo(dbTask)
-            return
-        }
-        dbTask.downloadStatus = downloadStatus
-        dbTask.infoLine = infoLine
-        dbTask.isLive = isLive
-        dbTask.progressTotal = progress.totalBytes
-        dbTask.progressDownloaded = progress.currentBytes
-        if (dbTask.logPath.isBlank()) {
-            dbTask.logPath = downloadTaskLogger.logPath(taskId)
-        }
-        if (downloadStatus == VideoTaskState.PREPARE ||
-            downloadStatus == VideoTaskState.START ||
-            downloadStatus == VideoTaskState.DOWNLOADING
-        ) {
-            dbTask.startedAt = dbTask.startedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
-        }
-        if (downloadStatus == VideoTaskState.ERROR || downloadStatus == VideoTaskState.ENOSPC) {
-            dbTask.lastError = infoLine
-        }
-        if (downloadStatus == VideoTaskState.SUCCESS ||
-            downloadStatus == VideoTaskState.ERROR ||
-            downloadStatus == VideoTaskState.ENOSPC ||
-            downloadStatus == VideoTaskState.CANCELED
-        ) {
-            dbTask.completedAt = System.currentTimeMillis()
-        }
-
-        // 按列更新：进度/状态列，queuePosition 不被碰；fragments 原样回传（SuperX 不使用分片）
-        progressRepository.updateProgressFields(
-            id = dbTask.id,
-            downloaded = dbTask.progressDownloaded,
-            total = dbTask.progressTotal,
-            fragDownloaded = dbTask.fragmentsDownloaded,
-            fragTotal = dbTask.fragmentsTotal,
-            status = dbTask.downloadStatus,
-            infoLine = dbTask.infoLine,
-            startedAt = dbTask.startedAt,
-            completedAt = dbTask.completedAt,
-            lastError = dbTask.lastError,
-            logPath = dbTask.logPath,
-            isLive = dbTask.isLive
-        )
-    }
-
     private fun decodeCookieHeader(headers: Map<String, String>): Map<String, String> {
         return headers.toMutableMap().also { fixedHeaders ->
             fixedHeaders["Cookie"]?.let {
@@ -1110,28 +928,16 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         isOnMerge: Boolean = false
     ) {
         if (getDone()) return
-        val isLIve = isLIve || task.isLive
-        if (isOnMerge) {
-            showProgress(task.clone(), progress)
-            saveProgress(
-                task.mId,
-                progress,
-                VideoTaskState.PREPARE,
-                isLive = isLIve,
-                infoLine = task.lineInfo
-            )
-            return
+        val live = isLIve || task.isLive
+        if (!isOnMerge && !isSizeEstimated && !live) return
+        val info = when {
+            isOnMerge -> task.lineInfo.orEmpty()
+            live -> "Live Recording"
+            else -> "Downloading..."
         }
-        showProgress(task, progress)
-
-        if (isSizeEstimated || isLIve) {
-            saveProgress(
-                task.mId,
-                progress,
-                VideoTaskState.DOWNLOADING,
-                isLive = isLIve,
-                infoLine = if (isLIve) "Live Recording" else "Downloading..."
-            )
+        val phase = if (isOnMerge) VideoTaskState.PREPARE else VideoTaskState.DOWNLOADING
+        if (execution?.checkpoint(progress.currentBytes, progress.totalBytes, phase, info, live) == true) {
+            showProgress(if (isOnMerge) task.clone() else task, progress)
         }
     }
 
