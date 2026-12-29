@@ -17,7 +17,7 @@ data class LocalVideo(
     var sourceUrl: String = ""
     /**
      * 播放进度的稳定身份：来自下载记录 `ProgressInfo.id`。
-     * 不持久化到文件；每次扫描时由 [com.myAllVideoBrowser.ui.main.video.VideoViewModel] 重新填充。
+     * 不持久化到文件，每次扫描本地视频时重新填充。
      */
     var playbackIdentity: String = ""
     /** Source-provided cover URL, if the completed download still has one. */

@@ -6,6 +6,9 @@ import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.FileNameCleaner
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
+import com.myAllVideoBrowser.util.media.BrowserContentDisposition
+import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
+import com.myAllVideoBrowser.util.media.ContentType
 import com.myAllVideoBrowser.util.media.DownloadStrategy
 import java.net.URI
 import java.util.Locale

@@ -2,6 +2,7 @@ package com.myAllVideoBrowser.ui.main.home.browser.detectedVideos
 
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.util.MediaRequestHeaderPolicy
+import com.myAllVideoBrowser.util.media.MediaUrlIdentity
 import okhttp3.Headers
 import okhttp3.Request
 

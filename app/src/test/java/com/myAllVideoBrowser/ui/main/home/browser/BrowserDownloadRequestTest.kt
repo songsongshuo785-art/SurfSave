@@ -1,5 +1,6 @@
 package com.myAllVideoBrowser.ui.main.home.browser
 
+import com.myAllVideoBrowser.util.media.ContentType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -3,7 +3,9 @@ package com.myAllVideoBrowser.util
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.myAllVideoBrowser.ui.main.home.browser.persistBrowserThumbnail
 import com.myAllVideoBrowser.ui.main.home.browser.webTab.WebTab
+import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +37,7 @@ class BrowserThumbnailPersistenceTest {
     @Test fun closedTabIsNotResurrectedAndOrphanFileIsRemoved() {
         var latest: WebTab? = tab()
         var writes = 0
-        BrowserThumbnailPersistence.persist(scope, latest!!, { latest }, { writes++; latest = it }, io)
+        persistBrowserThumbnail(scope, latest!!, { latest }, { writes++; latest = it }, io)
         latest = null
         io.drain()
         assertNull(latest)
@@ -46,9 +48,9 @@ class BrowserThumbnailPersistenceTest {
         val first = tab()
         val second = tab()
         var latest: WebTab? = first
-        BrowserThumbnailPersistence.persist(scope, first, { latest }, { latest = it }, io)
+        persistBrowserThumbnail(scope, first, { latest }, { latest = it }, io)
         latest = second
-        BrowserThumbnailPersistence.persist(scope, second, { latest }, { latest = it }, io)
+        persistBrowserThumbnail(scope, second, { latest }, { latest = it }, io)
         io.tasks.removeLast().run()
         val newPath = latest!!.getPageThumbnailPath()
         assertNotNull(newPath)
@@ -60,11 +62,47 @@ class BrowserThumbnailPersistenceTest {
     @Test fun navigationInvalidatesCaptureEvenIfTabIdMatches() {
         val before = tab()
         var latest: WebTab? = before
-        BrowserThumbnailPersistence.persist(scope, before, { latest }, { latest = it }, io)
+        persistBrowserThumbnail(scope, before, { latest }, { latest = it }, io)
         latest = before.copyWith(url = "https://example.org/next")
         io.drain()
         assertEquals("https://example.org/next", latest!!.getUrl())
         assertNull(latest!!.getPageThumbnailPath())
         assertEquals(0, BrowserThumbnailStore.directory().listFiles()!!.size)
+    }
+
+    @Test
+    fun cancellationBetweenSavingAndPublishingDeletesTheOrphan() {
+        val owner = QueuedIo()
+        val job = Job()
+        val capture = tab()
+        var published = false
+        persistBrowserThumbnail(
+            CoroutineScope(owner + job),
+            capture,
+            { capture },
+            { published = true },
+            io
+        )
+        owner.drain()
+        io.drain()
+        assertEquals(1, BrowserThumbnailStore.directory().listFiles()!!.size)
+        job.cancel()
+        owner.drain()
+        io.drain()
+        owner.drain()
+        assertFalse(published)
+        assertEquals(0, BrowserThumbnailStore.directory().listFiles()!!.size)
+    }
+
+    @Test
+    fun acceptedCaptureDeletesOnlyThePreviousPath() {
+        val capture = tab()
+        val previous = BrowserThumbnailStore.save(capture.id, capture.getPageThumbnail())!!
+        var latest = capture.copyWith(pageThumbnailPath = previous)
+        persistBrowserThumbnail(scope, latest, { latest }, { latest = it }, io)
+        io.drain()
+        assertFalse(File(previous).exists())
+        assertTrue(File(latest.getPageThumbnailPath()!!).isFile)
+        assertNull(latest.getPageThumbnail())
     }
 }

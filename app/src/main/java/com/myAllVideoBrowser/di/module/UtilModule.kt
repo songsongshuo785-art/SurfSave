@@ -3,7 +3,9 @@ package com.myAllVideoBrowser.di.module
 import android.app.Application
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
 import com.myAllVideoBrowser.DLApplication
+import com.myAllVideoBrowser.ui.main.home.MainActivity
 import com.myAllVideoBrowser.util.*
 import dagger.Module
 import dagger.Provides
@@ -35,9 +37,15 @@ class UtilModule {
 
     @Singleton
     @Provides
-    fun provideNotificationsHelper(dlApplication: DLApplication): NotificationsHelper {
-        return NotificationsHelper(dlApplication.applicationContext)
-    }
+    fun provideNotificationIntentFactory(): NotificationIntentFactory =
+        NotificationIntentFactory { context -> Intent(context, MainActivity::class.java) }
+
+    @Singleton
+    @Provides
+    fun provideNotificationsHelper(
+        dlApplication: DLApplication,
+        intents: NotificationIntentFactory
+    ): NotificationsHelper = NotificationsHelper(dlApplication.applicationContext, intents)
 
     @Singleton
     @Provides

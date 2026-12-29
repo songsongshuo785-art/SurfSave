@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.ui.main.home.browser
+package com.myAllVideoBrowser.contentblock
 
 import android.app.Application
 import com.myAllVideoBrowser.util.AppLogger

@@ -1,9 +1,8 @@
 package com.myAllVideoBrowser.contentblock
 
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserAdFilterRuleProvider
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserMediaClassifier
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserRequestSource
-import com.myAllVideoBrowser.ui.main.home.browser.ContentType
+import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
+import com.myAllVideoBrowser.util.media.BrowserRequestSource
+import com.myAllVideoBrowser.util.media.ContentType
 import javax.inject.Inject
 import javax.inject.Singleton
 

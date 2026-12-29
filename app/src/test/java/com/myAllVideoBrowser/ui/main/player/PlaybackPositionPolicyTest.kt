@@ -1,5 +1,6 @@
 package com.myAllVideoBrowser.ui.main.player
 
+import com.myAllVideoBrowser.data.local.model.SavedPlaybackPosition
 import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo

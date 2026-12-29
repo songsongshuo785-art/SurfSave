@@ -5,7 +5,7 @@
     xmlns:tools="http://schemas.android.com/tools">
     <data>
         <import type="android.view.View" />
-        <import type="com.myAllVideoBrowser.ui.main.proxies.ProxiesViewModel.SecureDnsProvider" />
+        <import type="com.myAllVideoBrowser.util.network.SecureDnsProvider" />
         <variable name="viewModel" type="com.myAllVideoBrowser.ui.main.proxies.ProxiesViewModel" />
         <variable name="listener" type="com.myAllVideoBrowser.ui.component.adapter.ProxiesListener" />
     </data>

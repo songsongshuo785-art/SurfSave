@@ -1,5 +1,8 @@
-package com.myAllVideoBrowser.ui.main.home.browser
+package com.myAllVideoBrowser.contentblock
 
+import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
+import com.myAllVideoBrowser.util.media.BrowserRequestSource
+import com.myAllVideoBrowser.util.media.ContentType
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test

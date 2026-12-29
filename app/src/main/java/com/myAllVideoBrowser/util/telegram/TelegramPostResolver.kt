@@ -4,8 +4,8 @@ import com.myAllVideoBrowser.data.local.model.Proxy
 import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserFragment
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.network.BrowserUserAgent
 import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.yausername.youtubedl_android.YoutubeDL
@@ -43,7 +43,7 @@ class TelegramPostResolver @Inject constructor(
                 }
                 val headers = mapOf(
                     "Referer" to post.canonicalUrl,
-                    "User-Agent" to BrowserFragment.MOBILE_USER_AGENT
+                    "User-Agent" to BrowserUserAgent.MOBILE
                 )
                 // 刻意不盖章：这条候选的“执行语义”与改动前一致（isRegularDownload=false ⇒ 旧判据为 yt-dlp，
                 // yt-dlp 再用 originalUrl 的 extractor 解析），只加注释避免后人误以为漏盖。
@@ -110,7 +110,7 @@ class TelegramPostResolver @Inject constructor(
     private fun resolveFromEmbedPreview(post: TelegramPostUrl): TelegramPostResolution {
         val request = Request.Builder()
             .url(post.embedUrl)
-            .header("User-Agent", BrowserFragment.MOBILE_USER_AGENT)
+            .header("User-Agent", BrowserUserAgent.MOBILE)
             .build()
         val html = okHttpProxyClient.getProxyOkHttpClient().newCall(request).execute().use { response ->
             if (!response.isSuccessful) {

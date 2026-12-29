@@ -3,6 +3,7 @@ package com.myAllVideoBrowser.ui.main.home.browser.detectedVideos
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
+import com.myAllVideoBrowser.util.media.MediaUrlIdentity
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong

@@ -2,8 +2,8 @@ package com.myAllVideoBrowser.data.repository
 
 import android.content.Context
 import androidx.core.content.edit
+import com.myAllVideoBrowser.data.local.model.SavedPlaybackPosition
 import com.myAllVideoBrowser.di.qualifier.ApplicationContext
-import com.myAllVideoBrowser.ui.main.player.SavedPlaybackPosition
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton

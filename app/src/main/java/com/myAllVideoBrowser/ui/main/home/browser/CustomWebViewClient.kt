@@ -20,6 +20,7 @@ import com.myAllVideoBrowser.contentblock.ContentBlockRequestSource
 import com.myAllVideoBrowser.ui.main.history.HistoryViewModel
 import com.myAllVideoBrowser.ui.main.settings.SettingsViewModel
 import com.myAllVideoBrowser.util.FaviconUtils
+import com.myAllVideoBrowser.util.network.BrowserUserAgent
 import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -81,7 +82,7 @@ class CustomWebViewClient(
         if (url != null && lastSavedHistoryUrl != url) {
             videoDetectionModel.onStartPage(
                 url,
-                userAgent ?: BrowserFragment.MOBILE_USER_AGENT
+                userAgent ?: BrowserUserAgent.MOBILE
             )
             tabViewModel.onUpdateVisitedHistory(
                 url,

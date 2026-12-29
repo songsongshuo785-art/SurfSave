@@ -1,5 +1,7 @@
 # Quality Guidelines
 
+新增 Kotlin、Java 或布局代码时遵守[依赖方向与技术栈约定](native-build-and-boundaries.md)，执行 `scripts/check_architecture.py`。
+
 记录当前项目的质量门槛。
 
 迁移到新项目后，至少补充：

@@ -2,7 +2,6 @@ package com.myAllVideoBrowser.util.media
 
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
-import com.myAllVideoBrowser.ui.main.home.browser.detectedVideos.MediaUrlIdentity
 
 /**
  * 格式身份（选择键 / 去重键）的唯一来源，strategy-aware。

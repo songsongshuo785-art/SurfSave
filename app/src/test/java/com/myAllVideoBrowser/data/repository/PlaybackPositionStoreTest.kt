@@ -1,7 +1,7 @@
 package com.myAllVideoBrowser.data.repository
 
 import android.app.Application
-import com.myAllVideoBrowser.ui.main.player.SavedPlaybackPosition
+import com.myAllVideoBrowser.data.local.model.SavedPlaybackPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

@@ -52,7 +52,10 @@ class BrowserViewModel @Inject constructor(
     }
 
     fun persistSession() {
-        sharedPrefHelper.saveBrowserSession(tabs.get().orEmpty(), currentTab.get())
+        sharedPrefHelper.saveBrowserSessionTabs(
+            BrowserSessionMapper.snapshot(tabs.get().orEmpty()),
+            currentTab.get().coerceAtLeast(HOME_TAB_INDEX)
+        )
     }
 
     fun updateTabsBadgeText(openWebTabsCount: Int) {
@@ -97,7 +100,7 @@ class BrowserViewModel @Inject constructor(
             return
         }
 
-        val restoredTabs = sharedPrefHelper.restoreBrowserSessionTabs()
+        val restoredTabs = BrowserSessionMapper.restore(sharedPrefHelper.getSavedBrowserSessionTabs())
         if (restoredTabs.isEmpty()) {
             // No tab is restored in this process, so nothing on disk is still reachable.
             BrowserWebViewStateStore.shared().trimToTabs(emptySet())

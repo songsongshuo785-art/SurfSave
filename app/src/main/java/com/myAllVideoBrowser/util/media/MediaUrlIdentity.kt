@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.ui.main.home.browser.detectedVideos
+package com.myAllVideoBrowser.util.media
 
 import java.net.URI
 import java.util.Locale

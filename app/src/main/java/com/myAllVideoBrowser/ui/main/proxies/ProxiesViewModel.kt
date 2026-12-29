@@ -7,8 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.myAllVideoBrowser.data.local.model.Proxy
 import com.myAllVideoBrowser.ui.main.base.BaseViewModel
 import com.myAllVideoBrowser.util.ContextUtils
-import com.myAllVideoBrowser.util.DnsStampHelper
 import com.myAllVideoBrowser.util.SharedPrefHelper
+import com.myAllVideoBrowser.util.network.SecureDnsProvider
 import com.myAllVideoBrowser.util.proxy_utils.CustomProxyController
 import com.myAllVideoBrowser.util.proxy_utils.ProxyService
 import com.myAllVideoBrowser.util.proxy_utils.proxy_manager.ProxyHop
@@ -25,31 +25,6 @@ class ProxiesViewModel @Inject constructor(
     val realProxyCount: ObservableField<Int> = ObservableField(0)
 
     val isProxyOn = ObservableField(false)
-
-    enum class SecureDnsProvider(val url: String) {
-        CLOUDFLARE("https://cloudflare-dns.com/dns-query"),
-        QUAD9("https://dns.quad9.net/dns-query"),
-        ADGUARD("https://dns.adguard-dns.com/dns-query"),
-        CUSTOM("");
-
-        fun getCleanUrl(customUrlForProvider: String? = null): String? {
-            val urlToParse = if (this == CUSTOM) {
-                customUrlForProvider ?: return null
-            } else {
-                this.url
-            }
-
-            if (urlToParse.isBlank()) return null
-
-            // Check if it's a DNS Stamp and decode it
-            return if (urlToParse.startsWith("sdns://")) {
-                DnsStampHelper.decodeDnsStamp(urlToParse)?.toString()
-            } else {
-                // It's already a clean URL, so return it directly
-                urlToParse
-            }
-        }
-    }
 
     val isSecureDnsOn = ObservableField(false)
 

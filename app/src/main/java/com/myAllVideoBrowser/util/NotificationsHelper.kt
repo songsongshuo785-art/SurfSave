@@ -8,7 +8,6 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.myAllVideoBrowser.R
-import com.myAllVideoBrowser.ui.main.home.MainActivity
 import com.myAllVideoBrowser.util.downloaders.NotificationReceiver
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskItem
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
@@ -16,8 +15,16 @@ import com.myAllVideoBrowser.util.downloaders.youtubedl_downloader.YoutubeDlDown
 import java.io.File
 import javax.inject.Singleton
 
+/** Supplies a fresh explicit activity intent for each notification action. */
+fun interface NotificationIntentFactory {
+    fun create(context: Context): Intent
+}
+
 @Singleton
-class NotificationsHelper(private val context: Context) {
+class NotificationsHelper(
+    private val context: Context,
+    private val activityIntents: NotificationIntentFactory
+) {
     companion object {
         const val NOTIFICATION_CHANNEL_ID = "NOTIFICATION_CHANNEL_ID_ALL_DOWNLOADER"
         private const val ACTION_CANCEL_SUFFIX = "cancel"
@@ -147,7 +154,7 @@ class NotificationsHelper(private val context: Context) {
         isFinished: Boolean,
         isError: Boolean
     ): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java)
+        val intent = activityIntents.create(context)
         intent.putExtra(YoutubeDlDownloaderWorker.IS_FINISHED_DOWNLOAD_ACTION_KEY, isFinished)
         intent.putExtra(YoutubeDlDownloaderWorker.IS_FINISHED_DOWNLOAD_ACTION_ERROR_KEY, isError)
         intent.putExtra(NotificationReceiver.TASK_ID, taskId)
@@ -162,9 +169,7 @@ class NotificationsHelper(private val context: Context) {
 
     private fun notificationIntentWatch(taskId: String, filename: String): PendingIntent {
         val filenameFixed = File(filename).name
-        val intent = Intent(
-            context, MainActivity::class.java
-        )
+        val intent = activityIntents.create(context)
         intent.putExtra(YoutubeDlDownloaderWorker.IS_FINISHED_DOWNLOAD_ACTION_KEY, true)
             .putExtra(YoutubeDlDownloaderWorker.DOWNLOAD_FILENAME_KEY, filenameFixed)
             .putExtra(NotificationReceiver.TASK_ID, taskId)

@@ -79,10 +79,7 @@ import com.myAllVideoBrowser.ui.main.home.browser.BrowserBackPolicy
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadCoordinator
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadPlan
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadRequest
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserFragment
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserMediaClassifier
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserPopupRedirectGuard
-import com.myAllVideoBrowser.ui.main.home.browser.ContentType
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserListener
 import com.myAllVideoBrowser.ui.main.home.browser.CurrentTabIndexProvider
 import com.myAllVideoBrowser.ui.main.home.browser.CustomWebChromeClient
@@ -131,8 +128,11 @@ import com.myAllVideoBrowser.util.PlaybackRequestContextPolicy
 import com.myAllVideoBrowser.util.SiteDataCleaner
 import com.myAllVideoBrowser.util.SiteOrigin
 import com.myAllVideoBrowser.util.VideoFormatUi
+import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
+import com.myAllVideoBrowser.util.media.ContentType
 import com.myAllVideoBrowser.util.media.DownloadStrategy
 import com.myAllVideoBrowser.util.media.DownloadStrategyResolver
+import com.myAllVideoBrowser.util.network.BrowserUserAgent
 import com.myAllVideoBrowser.util.site_adapters.FilterPanelStateBridge
 import com.myAllVideoBrowser.util.site_adapters.KvsFlashvarsAdapter
 import com.myAllVideoBrowser.util.site_adapters.Rule34FilterPanelProbe
@@ -1555,7 +1555,7 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
 
         tabViewModel.userAgent.set(
             webTab.getWebView()?.settings?.userAgentString
-                ?: BrowserFragment.MOBILE_USER_AGENT
+                ?: BrowserUserAgent.MOBILE
         )
 
         val message = webTab.getMessage()
@@ -1766,7 +1766,7 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
 
         val userAgent = webView?.settings?.userAgentString
             ?: tabViewModel.userAgent.get()
-            ?: BrowserFragment.MOBILE_USER_AGENT
+            ?: BrowserUserAgent.MOBILE
         videoDetectionTabViewModel.viewModelScope.launch(videoDetectionTabViewModel.executorReload) {
             videoDetectionTabViewModel.onReloadPage(currentUrl, userAgent)
         }
@@ -1818,7 +1818,7 @@ class WebTabFragment : BaseWebTabFragment(), DetectedMediaPanelRegistry.Host {
         val currentTitle = webView?.title ?: webTab.getTitle()
         val userAgent = webView?.settings?.userAgentString
             ?: tabViewModel.userAgent.get()
-            ?: BrowserFragment.MOBILE_USER_AGENT
+            ?: BrowserUserAgent.MOBILE
 
         return buildString {
             append(super.buildBrowserDiagnosticsReport().trimEnd())
@@ -2758,7 +2758,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             javaScriptCanOpenWindowsAutomatically = true
             mediaPlaybackRequiresUserGesture = false
             if (mainActivity.settingsViewModel.isDesktopMode.get()) {
-                userAgentString = BrowserFragment.DESKTOP_USER_AGENT
+                userAgentString = BrowserUserAgent.DESKTOP
             }
         }
         configureLinkContextMenu(currentWebView)
@@ -3348,7 +3348,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
             val userAgent = webTab.getWebView()?.settings?.userAgentString
                 ?: tabViewModel.userAgent.get()
-                ?: BrowserFragment.MOBILE_USER_AGENT
+                ?: BrowserUserAgent.MOBILE
             val request = BrowserDownloadRequest(
                 url = url,
                 pageUrl = pageUrl.takeIf { it.isNotBlank() },
@@ -3382,7 +3382,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         val pageUrl = resolveTrustedProbePageUrl(event.optString("pageUrl", ""))
         val userAgent = webTab.getWebView()?.settings?.userAgentString
             ?: tabViewModel.userAgent.get()
-            ?: BrowserFragment.MOBILE_USER_AGENT
+            ?: BrowserUserAgent.MOBILE
         val request = buildMediaProbeRequest(url, pageUrl, userAgent) ?: return
 
         AppLogger.d(
@@ -4179,7 +4179,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
 
             val userAgent =
                 webTab.getWebView()?.settings?.userAgentString ?: tabViewModel.userAgent.get()
-                ?: BrowserFragment.MOBILE_USER_AGENT
+                ?: BrowserUserAgent.MOBILE
             if (url != null) {
                 videoDetectionTabViewModel.viewModelScope.launch(videoDetectionTabViewModel.executorReload) {
                     videoDetectionTabViewModel.onReloadPage(url, userAgent)
@@ -4316,7 +4316,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
     private fun setUserAgentIsDesktop(isDesktop: Boolean) {
         val settings = webTab.getWebView()?.settings
         if (isDesktop) {
-            settings?.userAgentString = BrowserFragment.DESKTOP_USER_AGENT
+            settings?.userAgentString = BrowserUserAgent.DESKTOP
         } else {
             settings?.userAgentString = null
         }
@@ -4374,7 +4374,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                 }
         val userAgent = callbackUserAgent?.takeIf { it.isNotBlank() }
             ?: webTab.getWebView()?.settings?.userAgentString
-            ?: BrowserFragment.MOBILE_USER_AGENT
+            ?: BrowserUserAgent.MOBILE
         val headers = linkedMapOf("User-Agent" to userAgent)
         pageUrl?.let { headers["Referer"] = it }
         CookieManager.getInstance().getCookie(url)

@@ -2,12 +2,12 @@ package com.myAllVideoBrowser.migration
 
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.BrowserFileDownload
 import com.myAllVideoBrowser.data.local.room.entity.BrowserFileDownloadStatus
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.CookieProfileStore
-import com.myAllVideoBrowser.util.SharedPrefHelper
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -289,7 +289,7 @@ class MigrationArchiveCodecTest {
     @Test
     fun browserSessionIndex_accountsForHomeSlotAndRejectsOutOfRange() {
         val codec = MigrationArchiveCodec(gson)
-        val tab = SharedPrefHelper.BrowserSessionTab(
+        val tab = BrowserSessionTab(
             id = "tab-1",
             url = "https://example.com/video",
             title = "Example",

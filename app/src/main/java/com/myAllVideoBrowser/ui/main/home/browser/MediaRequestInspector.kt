@@ -1,19 +1,8 @@
 package com.myAllVideoBrowser.ui.main.home.browser
 
 import com.myAllVideoBrowser.ui.main.settings.SettingsViewModel
-enum class ContentType {
-    M3U8,
-    MPD,
-    VIDEO,
-    AUDIO,
-    IMAGE,
-    OTHER
-}
-
-enum class BrowserRequestSource {
-    WEB_VIEW,
-    SERVICE_WORKER
-}
+import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
+import com.myAllVideoBrowser.util.media.ContentType
 
 data class MediaRequestInspection(
     val url: String,

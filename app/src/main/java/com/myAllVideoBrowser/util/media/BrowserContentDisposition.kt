@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.ui.main.home.browser
+package com.myAllVideoBrowser.util.media
 
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets

@@ -1,12 +1,12 @@
 package com.myAllVideoBrowser.migration
 
+import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.room.entity.HistoryItem
 import com.myAllVideoBrowser.data.local.room.entity.BrowserFileDownload
 import com.myAllVideoBrowser.data.local.room.entity.PageInfo
 import com.myAllVideoBrowser.data.local.room.entity.ProgressInfo
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.CookieProfileStore
-import com.myAllVideoBrowser.util.SharedPrefHelper
 
 enum class MigrationStage {
     NOT_STARTED,
@@ -26,7 +26,7 @@ data class PreferenceEntry(
 )
 
 data class BrowserSessionSnapshot(
-    val tabs: List<SharedPrefHelper.BrowserSessionTab> = emptyList(),
+    val tabs: List<BrowserSessionTab> = emptyList(),
     val currentIndex: Int = 0
 )
 

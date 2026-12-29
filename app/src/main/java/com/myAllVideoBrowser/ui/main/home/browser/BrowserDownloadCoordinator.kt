@@ -5,6 +5,7 @@ import android.os.Environment
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.data.repository.BrowserFileDownloadRepository
 import com.myAllVideoBrowser.data.repository.BrowserFileEnqueueRequest
+import com.myAllVideoBrowser.util.media.ContentType
 import javax.inject.Inject
 import javax.inject.Singleton
 

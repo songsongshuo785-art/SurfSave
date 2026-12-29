@@ -7,6 +7,7 @@ import com.myAllVideoBrowser.util.CookieProfileStore
 import com.myAllVideoBrowser.util.FileUtil
 import com.myAllVideoBrowser.util.SharedPrefHelper
 import com.myAllVideoBrowser.util.YtdlpUpdateManager
+import com.myAllVideoBrowser.util.media.ContentType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

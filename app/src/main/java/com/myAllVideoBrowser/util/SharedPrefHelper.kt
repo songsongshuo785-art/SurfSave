@@ -2,15 +2,11 @@ package com.myAllVideoBrowser.util
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.graphics.BitmapFactory
-import android.util.Base64
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.myAllVideoBrowser.data.local.GeneratedProxyCreds
+import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.model.Proxy
-import com.myAllVideoBrowser.ui.main.home.browser.HOME_TAB_INDEX
-import com.myAllVideoBrowser.ui.main.home.browser.webTab.WebTab
-import com.myAllVideoBrowser.util.FaviconUtils
 import javax.inject.Inject
 import javax.inject.Singleton
 import androidx.core.content.edit
@@ -80,14 +76,6 @@ class SharedPrefHelper @Inject constructor(
         BAIDU("baidu"),
         GOOGLE("google")
     }
-
-    data class BrowserSessionTab(
-        val id: String,
-        val url: String,
-        val title: String?,
-        val faviconBase64: String?,
-        val thumbnailPath: String?
-    )
 
     private val gson = Gson()
 
@@ -481,29 +469,6 @@ class SharedPrefHelper @Inject constructor(
         sharedPreferences.edit { putBoolean(IS_DRM_ENABLED, isEnabled) }
     }
 
-    fun saveBrowserSession(tabs: List<WebTab>, currentIndex: Int) {
-        val sessionTabs = tabs
-            .filterNot { it.isHome() }
-            .mapNotNull { tab ->
-                val url = tab.getWebView()?.url ?: tab.getUrl()
-                if (!url.startsWith("http")) {
-                    null
-                } else {
-                    BrowserSessionTab(
-                        id = tab.id,
-                        url = url,
-                        title = tab.getWebView()?.title ?: tab.getTitle(),
-                        faviconBase64 = FaviconUtils.bitmapToBytes(tab.getFavicon())
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { Base64.encodeToString(it, Base64.NO_WRAP) },
-                        thumbnailPath = tab.getPageThumbnailPath()
-                    )
-                }
-            }
-
-        saveBrowserSessionTabs(sessionTabs, currentIndex)
-    }
-
     fun getSavedBrowserSessionTabs(): List<BrowserSessionTab> {
         val raw = sharedPreferences.getString(BROWSER_SESSION_TABS, null) ?: return emptyList()
         return runCatching {
@@ -515,35 +480,13 @@ class SharedPrefHelper @Inject constructor(
     fun saveBrowserSessionTabs(tabs: List<BrowserSessionTab>, currentIndex: Int) {
         sharedPreferences.edit {
             putString(BROWSER_SESSION_TABS, gson.toJson(tabs))
-            putInt(BROWSER_SESSION_CURRENT_INDEX, currentIndex.coerceAtLeast(HOME_TAB_INDEX))
+            putInt(BROWSER_SESSION_CURRENT_INDEX, currentIndex)
         }
     }
 
-    fun restoreBrowserSessionTabs(): List<WebTab> {
-        return getSavedBrowserSessionTabs()
-            .mapNotNull { saved ->
-                if (!saved.url.startsWith("http")) {
-                    null
-                } else {
-                    val favicon = saved.faviconBase64
-                        ?.let { Base64.decode(it, Base64.DEFAULT) }
-                        ?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                    WebTab(
-                        saved.url,
-                        saved.title,
-                        favicon,
-                        null,
-                        saved.thumbnailPath,
-                        emptyMap(),
-                        id = saved.id
-                    )
-                }
-            }
-    }
-
     fun restoreBrowserSessionCurrentIndex(): Int {
-        return sharedPreferences.getInt(BROWSER_SESSION_CURRENT_INDEX, HOME_TAB_INDEX)
-            .coerceAtLeast(HOME_TAB_INDEX)
+        return sharedPreferences.getInt(BROWSER_SESSION_CURRENT_INDEX, 0)
+            .coerceAtLeast(0)
     }
 
     fun saveVideoDetectionButtonPosition(xRatio: Float, yRatio: Float) {

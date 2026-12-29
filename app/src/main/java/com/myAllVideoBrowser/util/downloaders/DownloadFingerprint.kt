@@ -60,7 +60,7 @@ object DownloadFingerprint {
     }
 
     /**
-     * 比 UI 侧 [com.myAllVideoBrowser.ui.main.home.browser.detectedVideos.MediaUrlIdentity] 更宽的
+     * 比 [com.myAllVideoBrowser.util.media.MediaUrlIdentity] 更宽的
      * 指纹专用归一化：还剔 gclid/session/auth 等 volatile 键、排序剩余参数、归一化默认端口。
      * 函数类型与 `FormatIdentity.ofWithNormalizer` 的入参一致（`(String?) -> String`）。
      */

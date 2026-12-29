@@ -17,10 +17,7 @@ import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.data.local.room.entity.toDownloadRequestData
 import com.myAllVideoBrowser.data.repository.VideoRepository
 import com.myAllVideoBrowser.ui.main.base.BaseViewModel
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserFragment
 import com.myAllVideoBrowser.ui.main.home.browser.BrowserDownloadRequest
-import com.myAllVideoBrowser.ui.main.home.browser.BrowserMediaClassifier
-import com.myAllVideoBrowser.ui.main.home.browser.ContentType
 import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonState
 import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonStateCanDownload
 import com.myAllVideoBrowser.ui.main.home.browser.DownloadButtonStateCanNotDownload
@@ -34,8 +31,12 @@ import com.myAllVideoBrowser.util.CookieUtils
 import com.myAllVideoBrowser.util.SingleLiveEvent
 import com.myAllVideoBrowser.util.UserFacingError
 import com.myAllVideoBrowser.util.VideoFormatUi
+import com.myAllVideoBrowser.util.media.BrowserMediaClassifier
+import com.myAllVideoBrowser.util.media.ContentType
 import com.myAllVideoBrowser.util.media.DownloadStrategy
 import com.myAllVideoBrowser.util.contentLengthOrUnknown
+import com.myAllVideoBrowser.util.media.MediaUrlIdentity
+import com.myAllVideoBrowser.util.network.BrowserUserAgent
 import com.myAllVideoBrowser.util.telegram.TelegramPostResolution
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.myAllVideoBrowser.util.scheduler.BaseSchedulers
@@ -523,7 +524,7 @@ open class VideoDetectionTabViewModel @Inject constructor(
                     viewModelScope.launch(executorRegular) {
                         onReloadPage(
                             url.trim(),
-                            webTabModel?.userAgent?.get() ?: BrowserFragment.MOBILE_USER_AGENT
+                            webTabModel?.userAgent?.get() ?: BrowserUserAgent.MOBILE
                         )
                     }
                 } else {

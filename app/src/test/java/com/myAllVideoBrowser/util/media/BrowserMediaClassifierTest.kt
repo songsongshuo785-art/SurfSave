@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.ui.main.home.browser
+package com.myAllVideoBrowser.util.media
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -1,10 +1,6 @@
 package com.myAllVideoBrowser.ui.main.player
 
-data class SavedPlaybackPosition(
-    val positionMs: Long,
-    val durationMs: Long,
-    val updatedAtMs: Long
-)
+import com.myAllVideoBrowser.data.local.model.SavedPlaybackPosition
 
 internal data class PlaybackRestoreDecision(
     val positionMs: Long?,

@@ -11,9 +11,9 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.myAllVideoBrowser.R
 import com.myAllVideoBrowser.data.local.model.Proxy
-import com.myAllVideoBrowser.ui.main.proxies.ProxiesViewModel
 import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.SharedPrefHelper
+import com.myAllVideoBrowser.util.network.SecureDnsProvider
 import com.myAllVideoBrowser.util.proxy_utils.proxy_manager.ProxyHop
 import com.myAllVideoBrowser.util.proxy_utils.proxy_manager.ProxyManager
 import dagger.android.AndroidInjection
@@ -113,8 +113,8 @@ class ProxyService : Service() {
             val dnsUrl: String? = if (useDns) {
                 val providerName = sharedPrefHelper.getSelectedDnsProvider()
                 val provider =
-                    ProxiesViewModel.SecureDnsProvider.entries.find { it.name == providerName }
-                if (provider == ProxiesViewModel.SecureDnsProvider.CUSTOM) {
+                    SecureDnsProvider.entries.find { it.name == providerName }
+                if (provider == SecureDnsProvider.CUSTOM) {
                     provider.getCleanUrl(sharedPrefHelper.getCustomDnsUrl())
                 } else {
                     provider?.getCleanUrl()

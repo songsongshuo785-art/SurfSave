@@ -1,4 +1,4 @@
-package com.myAllVideoBrowser.util
+package com.myAllVideoBrowser.util.network
 
 import android.util.Base64
 import java.nio.ByteBuffer

@@ -15,6 +15,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.net.toUri
 import com.google.gson.Gson
 import com.myAllVideoBrowser.BuildConfig
+import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.room.AppDatabase
 import com.myAllVideoBrowser.data.local.room.dao.HistoryDao
 import com.myAllVideoBrowser.data.local.room.dao.BrowserFileDownloadDao
@@ -612,7 +613,7 @@ class MigrationManager @Inject constructor(
 
     private fun withBrowserSessionPreferences(
         settings: List<PreferenceEntry>,
-        tabs: List<SharedPrefHelper.BrowserSessionTab>,
+        tabs: List<BrowserSessionTab>,
         currentIndex: Int
     ): List<PreferenceEntry> {
         return settings.filterNot { entry ->
@@ -633,7 +634,7 @@ class MigrationManager @Inject constructor(
     }
 
     private fun snapshotExportThumbnails(
-        tabs: List<SharedPrefHelper.BrowserSessionTab>
+        tabs: List<BrowserSessionTab>
     ): Map<String, ByteArray> {
         val thumbnailRoot = BrowserThumbnailStore.directory().canonicalFile
         val result = linkedMapOf<String, ByteArray>()

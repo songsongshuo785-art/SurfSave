@@ -1,6 +1,7 @@
 package com.myAllVideoBrowser.migration
 
 import com.google.gson.Gson
+import com.myAllVideoBrowser.data.local.model.BrowserSessionTab
 import com.myAllVideoBrowser.data.local.model.Proxy
 import com.myAllVideoBrowser.data.local.room.entity.DownloadRequestData
 import com.myAllVideoBrowser.data.local.room.entity.BrowserFileDownload
@@ -10,7 +11,6 @@ import com.myAllVideoBrowser.data.local.room.entity.VideFormatEntityList
 import com.myAllVideoBrowser.data.local.room.entity.VideoFormatEntity
 import com.myAllVideoBrowser.data.local.room.entity.VideoInfo
 import com.myAllVideoBrowser.util.CookieProfileStore
-import com.myAllVideoBrowser.util.SharedPrefHelper
 import com.myAllVideoBrowser.util.downloaders.generic_downloader.models.VideoTaskState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -183,7 +183,7 @@ class MigrationPrivacySanitizerTest {
 
         val session = BrowserSessionSnapshot(
             tabs = listOf(
-                SharedPrefHelper.BrowserSessionTab(
+                BrowserSessionTab(
                     id = "tab-1",
                     url = "https://example.com/watch?token=secret&id=7",
                     title = "Example",
