@@ -14,6 +14,7 @@ import com.myAllVideoBrowser.util.AppLogger
 import com.myAllVideoBrowser.util.proxy_utils.OkHttpProxyClient
 import com.myAllVideoBrowser.util.scheduler.BaseSchedulers
 import io.reactivex.rxjava3.disposables.Disposable
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import javax.inject.Inject
 
@@ -90,7 +91,11 @@ class GlobalVideoDetectionModel @Inject constructor(
     }
 
     override fun verifyLinkStatus(
-        resourceRequest: Request, hlsTitle: String?, isM3u8: Boolean, isMpd: Boolean
+        resourceRequest: Request,
+        hlsTitle: String?,
+        isM3u8: Boolean,
+        isMpd: Boolean,
+        pageGeneration: Long?
     ) = verifyLinkStatusInternal(resourceRequest, hlsTitle, isM3u8, isMpd, null)
 
     fun verifyLinkStatus(
@@ -149,7 +154,11 @@ class GlobalVideoDetectionModel @Inject constructor(
     }
 
     override fun startVerifyProcess(
-        resourceRequest: Request, isM3u8: Boolean, isMpd: Boolean, hlsTitle: String?
+        resourceRequest: Request,
+        isM3u8: Boolean,
+        isMpd: Boolean,
+        hlsTitle: String?,
+        pageGeneration: Long?
     ) = startVerifyProcessInternal(resourceRequest, isM3u8, isMpd, hlsTitle, null)
 
     private fun startVerifyProcessInternal(
@@ -187,7 +196,7 @@ class GlobalVideoDetectionModel @Inject constructor(
                         )
                     }
                 } catch (e: Throwable) {
-                    AppLogger.e("GlobalDetection: verify failed url=$taskUrl", e)
+                    AppLogger.e("GlobalDetection: verify failed mediaHost=${resourceRequest.url.host}", e)
                     setDetectionError(e, shouldPublish = { isContextCurrent(context) })
                     null
                 }
@@ -213,17 +222,20 @@ class GlobalVideoDetectionModel @Inject constructor(
                     if (state is DownloadButtonStateCanDownload) {
                         if (state.info?.isRegularDownload == true) {
                             AppLogger.d(
-                                "Watching set new info state with Regular Download... currentState: $state skippingInfo: $info"
+                                "Watching set new info state with Regular Download... " +
+                                    "currentState=${state?.javaClass?.simpleName ?: "null"} skippingId=${info.id}"
                             )
                         }
                     }
                     if (state is DownloadButtonStateCanDownload && state.info?.isM3u8 == true && state.info.isMaster && isLastNotEmpty || (state is DownloadButtonStateCanDownload && state.info?.isRegularDownload != true && info.isRegularDownload) || state is DownloadButtonStateLoading && info.isRegularDownload) {
                         AppLogger.d(
-                            "Skipping set new info state... currentState: $state skippingInfo: $info"
+                            "Skipping set new info state... " +
+                                "currentState=${state?.javaClass?.simpleName ?: "null"} skippingId=${info.id}"
                         )
                     } else {
                         AppLogger.d(
-                            "Setting set new info state... state: $state info: $info"
+                            "Setting set new info state... " +
+                                "state=${state?.javaClass?.simpleName ?: "null"} infoId=${info.id}"
                         )
                         pushNewVideoInfoForContext(context, info)
                     }
@@ -309,7 +321,7 @@ class GlobalVideoDetectionModel @Inject constructor(
         }.subscribeOn(baseSchedulers.io).doOnComplete {
             AppLogger.d("CHECK REGULAR MP4 IN BACKGROUND DONE")
         }.doOnError { e ->
-            AppLogger.e("GlobalDetection: regularCheck failed url=$clearedUrl", e)
+            AppLogger.e("GlobalDetection: regularCheck failed mediaHost=${clearedUrl.toHttpUrlOrNull()?.host ?: "unknown"}")
             setDetectionError(e, shouldPublish = shouldPublish)
         }.onErrorComplete().subscribe()
 

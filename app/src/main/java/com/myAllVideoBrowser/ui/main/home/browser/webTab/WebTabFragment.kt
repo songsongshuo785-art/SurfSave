@@ -2681,6 +2681,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             shouldBlockMainFrameNavigation = { targetUrl, hasUserGesture, isMainFrame ->
                 popupRedirectGuard.shouldBlock(targetUrl, hasUserGesture, isMainFrame)
             },
+            pageGenerationProvider = { videoDetectionTabViewModel.currentPageGeneration() },
         ) { webView ->
             injectPageScripts(webView)
         }
@@ -3294,9 +3295,11 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             if (payload.isNullOrBlank() || payload.length > MAX_MEDIA_PROBE_PAYLOAD_LENGTH) {
                 return
             }
-
+            // The JS bridge callback runs on a WebView binder thread before the
+            // main-thread coroutine; pin the page generation produced with this event.
+            val eventGeneration = videoDetectionTabViewModel.currentPageGeneration()
             lifecycleScope.launch(Dispatchers.Main) {
-                handleMediaProbePayload(payload)
+                handleMediaProbePayload(payload, eventGeneration)
             }
         }
     }
@@ -3310,8 +3313,12 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
         }
     }
 
-    private fun handleMediaProbePayload(payload: String) {
+    private fun handleMediaProbePayload(payload: String, eventGeneration: Long) {
         if (!isAdded) {
+            return
+        }
+        if (!videoDetectionTabViewModel.isCurrentPageGeneration(eventGeneration)) {
+            AppLogger.d("DETECTION_SOURCE: stale_probe_dropped generation=$eventGeneration")
             return
         }
 
@@ -3363,7 +3370,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             videoDetectionTabViewModel.resolveAndPushImageInfo(
                 request,
                 event.optString("title", ""),
-                mediaPageGeneration
+                eventGeneration
             )
             return
         }
@@ -3399,7 +3406,8 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
                     request,
                     tabViewModel.currentTitle.get(),
                     isM3u8,
-                    isMpd
+                    isMpd,
+                    eventGeneration
                 )
             }
 
@@ -4115,10 +4123,10 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
 
         workerEventProvider.getWorkerMP4Event().observe(viewLifecycleOwner) { state ->
             if (state is DownloadButtonStateCanDownload && state.info?.id?.isNotEmpty() == true) {
-                AppLogger.d("Worker MP4 event CanDownload: ${state.info}")
+                AppLogger.d("Worker MP4 event CanDownload id=${state.info?.id}")
                 videoDetectionTabViewModel.pushNewVideoInfoToAll(state.info)
             } else {
-                AppLogger.d("Worker MP4 event state: $state")
+                AppLogger.d("Worker MP4 event state=${state?.javaClass?.simpleName ?: "null"}")
             }
         }
     }
@@ -4374,6 +4382,7 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
     ): Boolean {
         if (!isAdded || view == null) return false
 
+        val eventGeneration = videoDetectionTabViewModel.currentPageGeneration()
         val url = rawUrl?.trim().orEmpty()
         if (
             !url.startsWith("http://", ignoreCase = true) &&
@@ -4425,7 +4434,10 @@ mainActivity.mainViewModel.currentItem.removeOnPropertyChangedCallback(changeRou
             }
 
             is BrowserDownloadPlan.Manifest -> {
-                videoDetectionTabViewModel.handleBrowserDownloadRequest(plan.request)
+                videoDetectionTabViewModel.handleBrowserDownloadRequest(
+                    plan.request,
+                    eventGeneration
+                )
                 Snackbar.make(
                     dataBinding.containerBrowser,
                     R.string.browser_download_manifest_detecting,

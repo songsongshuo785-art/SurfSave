@@ -10,8 +10,15 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class VideoRepositoryContextCacheTest {
 
@@ -209,6 +216,111 @@ class VideoRepositoryContextCacheTest {
         assertEquals(1, remote.superXCalls)
     }
 
+    @Test
+    fun explicitRefreshBypassesCacheAndUpdatesCachedResult() {
+        val request = request()
+        val first = requireNotNull(
+            repository.getVideoInfoBySuperXDetector(request, true, false, false)
+        )
+        assertEquals("super-x-1", first.id)
+
+        val refreshed = requireNotNull(
+            repository.refreshVideoInfoBySuperXDetector(request, true, false, false)
+        )
+        assertEquals("super-x-2", refreshed.id)
+        assertEquals(2, remote.superXCalls)
+
+        val cachedAfterRefresh = requireNotNull(
+            repository.getVideoInfoBySuperXDetector(request, true, false, false)
+        )
+        assertEquals("super-x-2", cachedAfterRefresh.id)
+        assertEquals(2, remote.superXCalls)
+    }
+
+    @Test
+    fun refreshReturningNull_invalidatesOldCacheAndNeverReturnsIt() {
+        val request = request()
+        requireNotNull(repository.getVideoInfoBySuperXDetector(request, true, false, false))
+        assertEquals(1, remote.superXCalls)
+
+        remote.superXResponder = { null }
+        assertNull(repository.refreshVideoInfoBySuperXDetector(request, true, false, false))
+        assertEquals(2, remote.superXCalls)
+
+        // 后续普通检测不能再命中刷新前的旧缓存，必须重新访问远程。
+        assertNull(repository.getVideoInfoBySuperXDetector(request, true, false, false))
+        assertEquals(3, remote.superXCalls)
+    }
+
+    @Test
+    fun refreshThrowing_invalidatesOldCacheAndRethrows() {
+        val request = request()
+        requireNotNull(repository.getVideoInfoBySuperXDetector(request, true, false, false))
+        assertEquals(1, remote.superXCalls)
+
+        remote.superXResponder = { throw IllegalStateException("refresh-failed") }
+        try {
+            repository.refreshVideoInfoBySuperXDetector(request, true, false, false)
+            fail("Expected refresh exception to propagate")
+        } catch (expected: IllegalStateException) {
+            assertEquals("refresh-failed", expected.message)
+        }
+        assertEquals(2, remote.superXCalls)
+
+        remote.superXResponder = { call -> remote.videoInfo("fresh-$call") }
+        val next = requireNotNull(
+            repository.getVideoInfoBySuperXDetector(request, true, false, false)
+        )
+        assertEquals("fresh-3", next.id)
+        assertEquals(3, remote.superXCalls)
+    }
+
+    @Test
+    fun staleOrdinaryDetectionCannotOverwriteNewerRefreshResult() {
+        val request = request()
+        val ordinaryEnteredRemote = CountDownLatch(1)
+        val releaseOrdinary = CountDownLatch(1)
+        remote.superXResponder = { call ->
+            when (call) {
+                1 -> {
+                    ordinaryEnteredRemote.countDown()
+                    assertTrue(releaseOrdinary.await(5, TimeUnit.SECONDS))
+                    remote.videoInfo("old-ordinary")
+                }
+
+                2 -> remote.videoInfo("new-refresh")
+                else -> remote.videoInfo("extra-$call")
+            }
+        }
+
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val ordinaryFuture = executor.submit<VideoInfo?> {
+                repository.getVideoInfoBySuperXDetector(request, true, false, false)
+            }
+            assertTrue(ordinaryEnteredRemote.await(5, TimeUnit.SECONDS))
+
+            val refreshed = requireNotNull(
+                repository.refreshVideoInfoBySuperXDetector(request, true, false, false)
+            )
+            assertEquals("new-refresh", refreshed.id)
+
+            releaseOrdinary.countDown()
+            val ordinaryResult = ordinaryFuture.get(5, TimeUnit.SECONDS)
+            assertEquals("old-ordinary", ordinaryResult?.id)
+
+            // 旧普通检测较晚返回后，缓存必须仍保留主动刷新的较新结果。
+            val cached = requireNotNull(
+                repository.getVideoInfoBySuperXDetector(request, true, false, false)
+            )
+            assertEquals("new-refresh", cached.id)
+            assertEquals(2, remote.superXCalls)
+        } finally {
+            releaseOrdinary.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     private fun request(cookie: String = "", referer: String = ""): Request {
         return Request.Builder()
             .url(MEDIA_URL)
@@ -234,17 +346,19 @@ class VideoRepositoryContextCacheTest {
     private class CountingRemoteRepository : VideoRepository {
         var regularCalls = 0
             private set
-        var superXCalls = 0
-            private set
+        private val superXCallCount = AtomicInteger(0)
+        val superXCalls: Int get() = superXCallCount.get()
+
+        var superXResponder: (Int) -> VideoInfo? = { call -> videoInfo("super-x-$call") }
 
         override fun getVideoInfoBySuperXDetector(
             url: Request,
             isM3u8: Boolean,
             isMpd: Boolean,
             isAudioCheck: Boolean
-        ): VideoInfo {
-            superXCalls++
-            return videoInfo("super-x-$superXCalls")
+        ): VideoInfo? {
+            val call = superXCallCount.incrementAndGet()
+            return superXResponder(call)
         }
 
         override fun getVideoInfo(
@@ -258,7 +372,7 @@ class VideoRepositoryContextCacheTest {
 
         override fun saveVideoInfo(videoInfo: VideoInfo) = Unit
 
-        private fun videoInfo(id: String): VideoInfo {
+        fun videoInfo(id: String): VideoInfo {
             return VideoInfo(
                 id = id,
                 title = "Original",

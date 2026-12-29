@@ -320,7 +320,7 @@ object DownloaderUtils {
                 e.addSuppressed(IOException("Unable to remove HLS key staging file."))
             }
             throw IOException(
-                "Failed to download HLS encryption key: ${e.message}",
+                "Failed to download HLS encryption key: ${e.javaClass.simpleName}",
                 e
             )
         }

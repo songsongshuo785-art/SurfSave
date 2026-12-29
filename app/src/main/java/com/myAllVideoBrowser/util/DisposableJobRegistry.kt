@@ -43,6 +43,15 @@ class DisposableJobRegistry {
         jobs.remove(key, holder)
     }
 
+    /**
+     * Cancels and removes a single job by key. The cancel callback is invoked outside the
+     * registry lock so synchronous disposal/doFinally chains can never re-enter locked state.
+     */
+    fun cancel(key: String) {
+        val holder = synchronized(lock) { jobs.remove(key) }
+        holder?.cancel()
+    }
+
     fun cancelAll() {
         synchronized(lock) {
             val snapshot = jobs.values.toList()

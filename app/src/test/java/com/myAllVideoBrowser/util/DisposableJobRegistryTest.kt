@@ -136,4 +136,42 @@ class DisposableJobRegistryTest {
         assertTrue(factoryDisposable!!.isDisposed)
         assertFalse(registry.isRunning("url1"))
     }
+
+    @Test
+    fun cancel_removesKeyAndDisposesRegisteredDisposable() {
+        val registry = DisposableJobRegistry()
+        var disposed = false
+        assertTrue(
+            registry.tryRegister("page-gen|task") {
+                Disposable.fromAction { disposed = true }
+            }
+        )
+        assertTrue(registry.isRunning("page-gen|task"))
+
+        registry.cancel("page-gen|task")
+
+        assertTrue(disposed)
+        assertFalse(registry.isRunning("page-gen|task"))
+        // 重复取消是幂等的。
+        registry.cancel("page-gen|task")
+        assertFalse(registry.isRunning("page-gen|task"))
+    }
+
+    @Test
+    fun cancel_onlyRemovesRequestedGenerationKey() {
+        val registry = DisposableJobRegistry()
+        var oldDisposed = false
+        var newDisposed = false
+        registry.tryRegister("1|task") { Disposable.fromAction { oldDisposed = true } }
+        registry.tryRegister("2|task") { Disposable.fromAction { newDisposed = true } }
+
+        registry.cancel("1|task")
+
+        assertTrue(oldDisposed)
+        assertFalse(newDisposed)
+        assertTrue(registry.isRunning("2|task"))
+        registry.cancelAll()
+        assertTrue(newDisposed)
+        assertFalse(registry.isRunning("2|task"))
+    }
 }

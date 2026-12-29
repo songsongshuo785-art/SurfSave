@@ -451,14 +451,279 @@ class DetectionRequestContextPolicyTest {
         assertEquals(existing.httpHeaders, chosen.httpHeaders)
     }
 
+    @Test
+    fun `single request origin and referer conflict is rejected even when verified`() {
+        val active = request(
+            mediaUrl,
+            mapOf(
+                "Origin" to "https://hsex.men",
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+        val incoming = request(
+            mediaUrl,
+            mapOf(
+                "Origin" to "https://hsex.men",
+                "Referer" to "https://other.example/video",
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1",
+                "X-Extra" to "1"
+            )
+        )
+
+        assertNull(
+            DetectionRequestContextPolicy.mergeVerifyContext(
+                active = active,
+                incoming = incoming,
+                activeIsM3u8 = true,
+                incomingIsM3u8 = true,
+                activeIsMpd = false,
+                incomingIsMpd = false
+            )
+        )
+        assertNull(
+            DetectionRequestContextPolicy.mergeVerifyContext(
+                active = active,
+                incoming = incoming,
+                activeIsM3u8 = true,
+                incomingIsM3u8 = true,
+                activeIsMpd = false,
+                incomingIsMpd = false,
+                incomingSegmentVerified = true
+            )
+        )
+    }
+
+    @Test
+    fun `malformed origin header is rejected as invalid source`() {
+        val active = request(
+            mediaUrl,
+            mapOf(
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+        val incoming = request(
+            mediaUrl,
+            mapOf(
+                "Origin" to "null",
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+
+        assertNull(
+            DetectionRequestContextPolicy.mergeVerifyContext(
+                active = active,
+                incoming = incoming,
+                activeIsM3u8 = true,
+                incomingIsM3u8 = true,
+                activeIsMpd = false,
+                incomingIsMpd = false
+            )
+        )
+    }
+
+    @Test
+    fun `missing source on one side is unknown not conflict`() {
+        val active = request(
+            mediaUrl,
+            mapOf(
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+        val incoming = request(
+            mediaUrl,
+            mapOf(
+                "Origin" to "https://hsex.men",
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+
+        val result = requireNotNull(
+            DetectionRequestContextPolicy.mergeVerifyContext(
+                active = active,
+                incoming = incoming,
+                activeIsM3u8 = true,
+                incomingIsM3u8 = true,
+                activeIsMpd = false,
+                incomingIsMpd = false
+            )
+        )
+        assertSame(incoming, result.request)
+    }
+
+    @Test
+    fun `format entry group losing cookie while media group gains origin is rejected`() {
+        val existing = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Cookie" to "session=1",
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave"
+            ),
+            manifestHeaders = mapOf(
+                "Cookie" to "session=1",
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave"
+            )
+        )
+        val incoming = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Cookie" to "session=1",
+                "Origin" to "https://hsex.men",
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave"
+            ),
+            manifestHeaders = mapOf(
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave"
+            )
+        )
+
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, incoming))
+        assertSame(
+            incoming,
+            DetectionRequestContextPolicy.chooseFormatContext(
+                existing,
+                incoming,
+                newContextSegmentVerified = true
+            )
+        )
+    }
+
+    @Test
+    fun `format entry group losing referer while media group adds fields is rejected`() {
+        val existing = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Cookie" to "session=1",
+                "User-Agent" to "SurfSave"
+            ),
+            manifestHeaders = mapOf(
+                "Cookie" to "session=1",
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave"
+            )
+        )
+        val incoming = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Cookie" to "session=1",
+                "Referer" to pageUrl,
+                "Origin" to "https://hsex.men",
+                "User-Agent" to "SurfSave"
+            ),
+            manifestHeaders = mapOf(
+                "Cookie" to "session=1",
+                "User-Agent" to "SurfSave"
+            )
+        )
+
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, incoming))
+    }
+
+    @Test
+    fun `explicit manifest entry headers disappearing is treated as downgrade`() {
+        val existing = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Cookie" to "session=1",
+                "User-Agent" to "SurfSave"
+            ),
+            manifestHeaders = mapOf(
+                "Cookie" to "session=1",
+                "User-Agent" to "SurfSave"
+            )
+        )
+        val incoming = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Origin" to "https://hsex.men",
+                "Cookie" to "session=1",
+                "User-Agent" to "SurfSave"
+            ),
+            manifestHeaders = null
+        )
+
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, incoming))
+        assertSame(
+            incoming,
+            DetectionRequestContextPolicy.chooseFormatContext(
+                existing,
+                incoming,
+                newContextSegmentVerified = true
+            )
+        )
+    }
+
+    @Test
+    fun `format internal cross group source conflict is rejected even when verified`() {
+        val existing = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Referer" to pageUrl,
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+        val incoming = videoFormat(
+            sourcePageUrl = pageUrl,
+            headers = mapOf(
+                "Origin" to "https://hsex.men",
+                "Referer" to "https://other.example/video",
+                "User-Agent" to "SurfSave",
+                "Cookie" to "session=1"
+            )
+        )
+
+        assertSame(existing, DetectionRequestContextPolicy.chooseFormatContext(existing, incoming))
+        assertSame(
+            existing,
+            DetectionRequestContextPolicy.chooseFormatContext(
+                existing,
+                incoming,
+                newContextSegmentVerified = true
+            )
+        )
+    }
+
+    @Test
+    fun `format with unknown source on one side is upgraded when headers grow`() {
+        val existing = videoFormat(
+            sourcePageUrl = null,
+            headers = mapOf("User-Agent" to "SurfSave")
+        )
+        val incoming = videoFormat(
+            sourcePageUrl = null,
+            headers = mapOf(
+                "Origin" to "https://hsex.men",
+                "User-Agent" to "SurfSave"
+            )
+        )
+
+        val chosen = DetectionRequestContextPolicy.chooseFormatContext(existing, incoming)
+        assertSame(incoming, chosen)
+    }
+
     private fun videoFormat(
         sourcePageUrl: String?,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        manifestHeaders: Map<String, String>? = null
     ) = VideoFormatEntity(
         formatId = "hls-media",
         manifestUrl = mediaUrl,
+        manifestRequestUrl = mediaUrl,
         url = mediaUrl,
         httpHeaders = headers,
+        manifestRequestHeaders = manifestHeaders,
         sourcePageUrl = sourcePageUrl
     )
 }

@@ -904,7 +904,7 @@ class VideoPlayerFragment : BaseFragment() {
             val refreshedFormat = withContext(Dispatchers.IO) {
                 runCatching {
                     val refreshedInfo = if (refreshPlan.useSuperXDetector) {
-                        videoRepository.getVideoInfoBySuperXDetector(
+                        videoRepository.refreshVideoInfoBySuperXDetector(
                             request,
                             refreshPlan.isHls,
                             refreshPlan.isDash,

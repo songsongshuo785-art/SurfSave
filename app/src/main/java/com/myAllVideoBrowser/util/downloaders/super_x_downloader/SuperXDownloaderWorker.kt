@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.core.net.toUri
 import androidx.work.WorkerParameters
 import com.myAllVideoBrowser.util.AppLogger
+import com.myAllVideoBrowser.util.DiagnosticLogRedaction
 import com.myAllVideoBrowser.util.DownloadedMediaValidator
 import com.myAllVideoBrowser.util.ErrorLogRecorder
 import com.myAllVideoBrowser.util.FileUtil
@@ -242,7 +243,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
                     FileBasedDownloadController.InterruptionReason.NONE,
                     FileBasedDownloadController.InterruptionReason.STOP_AND_SAVE -> {
-                        AppLogger.e("HLS (Live): Download failed for task $taskId: ${e.message}", e)
+                        AppLogger.e("HLS (Live): Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "HLS Live download failed: ${e.message}"
@@ -393,7 +394,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
 
                     else -> {
-                        AppLogger.e("MPD: Download failed for task $taskId: ${e.message}", e)
+                        AppLogger.e("MPD: Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "MPD download failed: ${e.message}"
@@ -483,7 +484,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
                     FileBasedDownloadController.InterruptionReason.NONE,
                     FileBasedDownloadController.InterruptionReason.STOP_AND_SAVE -> {
-                        AppLogger.e("MPD (Live): Download failed for task $taskId: ${e.message}", e)
+                        AppLogger.e("MPD (Live): Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "MPD Live download failed: ${e.message}"
@@ -645,7 +646,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
                     // Handle other errors.
                     else -> {
-                        AppLogger.e("HLS: Download failed for task $taskId: ${e.message}", e)
+                        AppLogger.e("HLS: Download failed for task $taskId: error=${e.javaClass.simpleName}", e)
                         finishWork(task.also {
                             it.taskState = VideoTaskState.ERROR
                             it.errorMessage = "HLS download failed: ${e.message}"
@@ -700,7 +701,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
         when {
             selectedVideoVariant != null -> {
                 // SCENARIO 1: User selected a video stream.
-                AppLogger.d("HLS: Matched VIDEO format. Selecting variant with URL ${selectedVideoVariant.url}.")
+                AppLogger.d("HLS: Matched VIDEO format. Selecting variant host=${DiagnosticLogRedaction.host(selectedVideoVariant.url)}.")
                 val videoMediaPlaylist = fetchAndParse(selectedVideoVariant.url)
                 if (videoMediaPlaylist is HlsPlaylistParser.MediaPlaylist) {
                     videoSegments = videoMediaPlaylist.segments
@@ -715,7 +716,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
                     }
 
                     if (audioRendition?.url != null) {
-                        AppLogger.d("HLS: Found separate audio rendition at URL: ${audioRendition.url}")
+                        AppLogger.d("HLS: Found separate audio rendition at host: ${DiagnosticLogRedaction.host(audioRendition.url)}")
                         val audioMediaPlaylist = fetchAndParse(audioRendition.url)
                         if (audioMediaPlaylist is HlsPlaylistParser.MediaPlaylist) {
                             audioSegments = audioMediaPlaylist.segments
@@ -726,7 +727,7 @@ class SuperXDownloaderWorker(appContext: Context, workerParams: WorkerParameters
 
             selectedAudioRendition != null -> {
                 // SCENARIO 2: User selected an audio-only stream.
-                AppLogger.d("HLS: Matched AUDIO format. Preparing audio-only download from URL: ${selectedAudioRendition.url}")
+                AppLogger.d("HLS: Matched AUDIO format. Preparing audio-only download from host: ${DiagnosticLogRedaction.host(selectedAudioRendition.url)}")
                 videoSegments = null // No video to download
                 if (selectedAudioRendition.url != null) {
                     val audioMediaPlaylist = fetchAndParse(selectedAudioRendition.url)

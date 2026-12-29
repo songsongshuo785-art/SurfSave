@@ -54,6 +54,7 @@ class CustomWebViewClient(
     private val onPageReady: (WebView) -> Unit = {},
     private val shouldBlockMainFrameNavigation: (String, Boolean, Boolean) -> Boolean =
         { _, _, _ -> false },
+    private val pageGenerationProvider: () -> Long = { 0L },
     private val injectMediaProbe: (WebView) -> Unit = {}
 ) : WebViewClient() {
     var videoAlert: MaterialAlertDialogBuilder? = null
@@ -124,6 +125,9 @@ class CustomWebViewClient(
         }
 
         val url = request.url.toString()
+        // Capture the document generation at event-receipt time on the WebView thread;
+        // the main-thread coroutine below must not re-read a newer page's generation.
+        val eventGeneration = pageGenerationProvider()
         val pageUrl = currentPageUrl.ifBlank { url }
         val resourceType = BrowserResourceTypeResolver.resolve(
             url,
@@ -174,7 +178,8 @@ class CustomWebViewClient(
                                 requestWithCookies,
                                 tabViewModel.currentTitle.get(),
                                 inspection.shouldProbeAsM3u8,
-                                inspection.isMpd
+                                inspection.isMpd,
+                                eventGeneration
                             )
                         }
                     }

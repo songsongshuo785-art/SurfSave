@@ -20,6 +20,18 @@ interface VideoRepository {
         isAudioCheck: Boolean
     ): VideoInfo?
 
+    /**
+     * Explicit user/player refresh: always contacts the remote source and never returns a
+     * stale cached result. Implementations that cache must update it on success and
+     * invalidate the old entry on failure/exception.
+     */
+    fun refreshVideoInfoBySuperXDetector(
+        url: Request,
+        isM3u8: Boolean = false,
+        isMpd: Boolean = false,
+        isAudioCheck: Boolean
+    ): VideoInfo? = getVideoInfoBySuperXDetector(url, isM3u8, isMpd, isAudioCheck)
+
     fun getVideoInfo(url: Request, isM3u8OrMpd: Boolean = false, isAudioCheck: Boolean): VideoInfo?
 
     fun saveVideoInfo(videoInfo: VideoInfo)
@@ -47,6 +59,14 @@ class VideoRepositoryImpl internal constructor(
     internal val cachedVideos = SynchronizedLruCache<String, VideoInfo>(MAX_CACHE_SIZE)
     internal val cachedVideosFfmpeg = SynchronizedLruCache<String, VideoInfo>(MAX_CACHE_SIZE)
 
+    /**
+     * Serializes cache-write version checks with the actual cache mutation so an older
+     * request cannot overwrite a newer refresh result that completed while it was in flight.
+     */
+    private val superXCacheWriteLock = Any()
+    private val superXCacheWriteVersions = mutableMapOf<String, Long>()
+    private var nextSuperXCacheWriteVersion = 0L
+
     override fun getVideoInfoBySuperXDetector(
         url: Request,
         isM3u8: Boolean,
@@ -62,7 +82,38 @@ class VideoRepositoryImpl internal constructor(
         )
         cacheKey?.let { cachedVideosFfmpeg.get(it) }?.let { return it.deepCopy() }
 
-        return getAndCacheRemoteVideoFfmpeg(url, isM3u8, isMpd, isAudioCheck, cacheKey)
+        return fetchAndCacheSuperXRemote(
+            url = url,
+            isM3u8 = isM3u8,
+            isMpd = isMpd,
+            isAudioCheck = isAudioCheck,
+            cacheKey = cacheKey,
+            invalidateOnFailure = false
+        )
+    }
+
+    override fun refreshVideoInfoBySuperXDetector(
+        url: Request,
+        isM3u8: Boolean,
+        isMpd: Boolean,
+        isAudioCheck: Boolean
+    ): VideoInfo? {
+        val cacheKey = buildCacheKey(
+            detector = SUPER_X_DETECTOR,
+            request = url,
+            isM3u8 = isM3u8,
+            isMpd = isMpd,
+            isAudioCheck = isAudioCheck
+        )
+        // Deliberately skip cachedVideosFfmpeg read: explicit refresh must hit remote.
+        return fetchAndCacheSuperXRemote(
+            url = url,
+            isM3u8 = isM3u8,
+            isMpd = isMpd,
+            isAudioCheck = isAudioCheck,
+            cacheKey = cacheKey,
+            invalidateOnFailure = true
+        )
     }
 
     override fun getVideoInfo(
@@ -90,21 +141,61 @@ class VideoRepositoryImpl internal constructor(
         cachedVideos.put(cacheKey, videoInfo.deepCopy())
     }
 
-    private fun getAndCacheRemoteVideoFfmpeg(
+    private fun fetchAndCacheSuperXRemote(
         url: Request,
         isM3u8: Boolean,
         isMpd: Boolean,
         isAudioCheck: Boolean,
-        cacheKey: String?
+        cacheKey: String?,
+        invalidateOnFailure: Boolean
     ): VideoInfo? {
-        val videoInfo = remoteDataSource.getVideoInfoBySuperXDetector(url, isM3u8, isMpd, isAudioCheck)
+        val writeVersion = cacheKey?.let(::beginSuperXCacheWrite)
+        val videoInfo = try {
+            remoteDataSource.getVideoInfoBySuperXDetector(url, isM3u8, isMpd, isAudioCheck)
+        } catch (e: Throwable) {
+            if (invalidateOnFailure) {
+                commitSuperXCacheIfCurrent(cacheKey, writeVersion, null)
+            }
+            throw e
+        }
         if (videoInfo != null) {
             videoInfo.originalUrl = url.url.toString()
-            cacheKey?.let { cachedVideosFfmpeg.put(it, videoInfo.deepCopy()) }
-
+            commitSuperXCacheIfCurrent(cacheKey, writeVersion, videoInfo.deepCopy())
             return videoInfo
         }
+        // Both a null result and an exception must invalidate a stale refresh entry. A normal
+        // cache-miss returning null only clears its own version marker if still current.
+        if (invalidateOnFailure || writeVersion != null) {
+            commitSuperXCacheIfCurrent(cacheKey, writeVersion, null)
+        }
         return null
+    }
+
+    private fun beginSuperXCacheWrite(cacheKey: String): Long =
+        synchronized(superXCacheWriteLock) {
+            nextSuperXCacheWriteVersion += 1
+            val version = nextSuperXCacheWriteVersion
+            superXCacheWriteVersions[cacheKey] = version
+            version
+        }
+
+    private fun commitSuperXCacheIfCurrent(
+        cacheKey: String?,
+        writeVersion: Long?,
+        videoInfo: VideoInfo?
+    ) {
+        if (cacheKey == null || writeVersion == null) return
+        synchronized(superXCacheWriteLock) {
+            if (superXCacheWriteVersions[cacheKey] != writeVersion) {
+                return
+            }
+            if (videoInfo != null) {
+                cachedVideosFfmpeg.put(cacheKey, videoInfo)
+            } else {
+                cachedVideosFfmpeg.remove(cacheKey)
+            }
+            superXCacheWriteVersions.remove(cacheKey)
+        }
     }
 
     private fun getAndCacheRemoteVideo(
@@ -212,6 +303,9 @@ class SynchronizedLruCache<K, V>(private val maxSize: Int) {
     fun put(key: K, value: V) {
         map[key] = value
     }
+
+    @Synchronized
+    fun remove(key: K): V? = map.remove(key)
 
     @Synchronized
     fun size(): Int = map.size
