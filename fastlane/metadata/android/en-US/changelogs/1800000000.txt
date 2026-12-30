@@ -1,0 +1,6 @@
+- Improved HLS playback and downloads on sites that check the page origin.
+- Refreshing a stream now requests a new playlist.
+- Switching pages no longer lets late detection results replace the current page's results.
+- Playback and resumed downloads use the format you selected.
+- DASH audio and video now resume independently.
+- Fixed outdated progress updates after canceling or restarting a download.

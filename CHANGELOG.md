@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.36] - Unreleased
+
+### Fixed
+- HLS playback and downloads now carry the page origin through playlist and segment requests. Cross-origin requests and redirects filter cookies and authorization headers.
+- Refreshing a stream requests a new playlist even when a previous result is cached. Late results from an earlier page can no longer replace the current page’s detection results.
+- Playback and downloads use the selected format when a page offers several types of media. Resuming a queued download restores that selection from its saved record.
+- DASH downloads with separate audio and video files now keep independent resume data. A track reuses older data only when the source, validators and byte layout match.
+- Canceled or superseded download workers can no longer publish progress or completion over a newer attempt.
+
+### Changed
+- Settings search and row visibility use the same grouping.
+- Native builds keep generated libraries separate from source files. Developers can verify the bundled Go libraries or use a complete offline native package. See the [build guide](docs/native-build.md).
+
 ## [0.8.35] - 2026-11-13
 
 First public release since `v0.8.32`, so it also carries the previously unpublished `v0.8.33` and `v0.8.34` work.

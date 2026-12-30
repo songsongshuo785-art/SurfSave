@@ -82,7 +82,7 @@ SurfSave is also one of my Vibe Coding experiments, and it still has rough edges
 ## Download & install
 
 - **Download APK**: [GitHub Releases](https://github.com/songsongshuo785-art/SurfSave/releases)
-- **Current source version**: `v0.8.35`
+- The source tree is at `v0.8.36`. Check GitHub Releases for published APKs.
 - **Requirements**: Android 7.0+ (API 24)
 
 ### Which APK should I choose?
@@ -137,14 +137,14 @@ Source builds require JDK 21, Android SDK, NDK `27.3.13750724`, Rust 1.98.0 and 
 
 ### Maintainer release flow
 
-Official releases are built once as a signed candidate and then promoted without rebuilding:
+Start from a clean `main` that matches `origin/main`. Build one signed candidate, test it and promote the same files.
 
 ```powershell
 # Builds on GitHub and downloads the signed candidate into app/build/outputs/apk/release/
-.\scripts\Build-ReleaseCandidate.ps1 -Tag v0.8.35
+.\scripts\Build-ReleaseCandidate.ps1 -Tag v0.8.36
 
 # After installing and accepting that exact APK, publish the same bytes
-.\scripts\Publish-ReleaseCandidate.ps1 -ConfirmTag v0.8.35
+.\scripts\Publish-ReleaseCandidate.ps1 -ConfirmTag v0.8.36
 ```
 
 The only standard phone-test package is

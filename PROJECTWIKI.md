@@ -1,7 +1,7 @@
 # SurfSave 项目说明
 
 > [开发文档](docs/README.md) · [仓库目录](docs/project-guidelines/directory-structure.md) · [签名与发布](SIGNING.md)
-> 当前源码版本：v0.8.35，最后更新：2026-11-13（内容拦截、网页文件下载与下载历史、存储迁移与媒体库多选、平板导航栏、播放器手势与地址栏三态模型）。
+> 当前源码为 v0.8.36。2026-12-30 更新了 HLS 请求、页面隔离、选中格式恢复、DASH 分轨断点和离线构建说明。公开版本以 [GitHub Releases](https://github.com/songsongshuo785-art/SurfSave/releases) 为准。
 
 ## 1. 项目概述
 

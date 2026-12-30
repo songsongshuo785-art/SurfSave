@@ -71,13 +71,11 @@ require(if (useNativeBundle) bundleSha?.matches(Regex("[A-Fa-f0-9]{64}")) == tru
     "NATIVE_BUNDLE and a trusted NATIVE_BUNDLE_SHA256 must be supplied together"
 }
 val abiFilterList = (project.findProperty("ABI_FILTERS") as? String ?: "").split(';')
-// Release version codes share the epoch-second range used by diagnostic builds. Before
-// publishing a tag, this value must be greater than every APK distributed so far; ABI
-// split offsets 0..4 are added below. v0.8.35 stays above every diagnostic build
-// distributed so far (peak 1_792_000_009) and above the release commit timestamp
-// that release-candidate.yml compares against.
-val baseVersionCode = 1_795_000_000
-val baseVersionName = "0.8.35"
+// The candidate workflow reads both declarations below. The base must exceed
+// the final source commit's epoch and all previously distributed version codes.
+// The last internal build reached 1_798_550_004. Release ABI offsets are 0..4.
+val baseVersionCode = 1_800_000_000
+val baseVersionName = "0.8.36"
 val exportStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
 val abiCodes = mapOf(
     "armeabi-v7a" to 1,

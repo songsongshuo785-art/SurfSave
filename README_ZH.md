@@ -85,7 +85,7 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 ## 下载与安装
 
 - **下载 APK**：[GitHub Releases](https://github.com/songsongshuo785-art/SurfSave/releases)
-- **当前源码版本**：`v0.8.35`
+- 当前源码版本为 `v0.8.36`，已发布的安装包以 GitHub Releases 为准。
 - **系统要求**：Android 7.0+（API 24）
 
 ### 选择哪个 APK？
@@ -140,14 +140,14 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 
 ### 维护者正式发布流程
 
-正式版本只构建一次签名候选包，验收后原样晋级，不再重新构建：
+确认本地 `main` 工作树干净且与 `origin/main` 一致。正式版本只构建一次签名候选包，验收后将同一批文件晋级。
 
 ```powershell
 # 在 GitHub 构建，并把正式签名候选下载到 app/build/outputs/apk/release/
-.\scripts\Build-ReleaseCandidate.ps1 -Tag v0.8.35
+.\scripts\Build-ReleaseCandidate.ps1 -Tag v0.8.36
 
 # 安装并确认该候选包后，将同一批字节发布到 GitHub Release
-.\scripts\Publish-ReleaseCandidate.ps1 -ConfirmTag v0.8.35
+.\scripts\Publish-ReleaseCandidate.ps1 -ConfirmTag v0.8.36
 ```
 
 唯一的标准手机测试包是
