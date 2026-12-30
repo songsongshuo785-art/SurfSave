@@ -14,7 +14,7 @@
   <img alt="minSdk" src="https://img.shields.io/badge/minSdk-24-E63946.svg">
 </p>
 
-<p align="center"><b>English</b> | <a href="README_ZH.md">简体中文</a></p>
+<p align="center"><b>English</b> | <a href="docs/README_ZH.md">简体中文</a></p>
 
 > ⚠️ <strong>Disclaimer</strong>: This project is intended for personal, research, interoperability, and educational use. Users are responsible for respecting website terms, copyright law, and local regulations.
 
@@ -157,11 +157,11 @@ See [SIGNING.md](SIGNING.md) for the immutable artifact, certificate, digest, an
 
 ## Documentation
 
-[Developer guide](docs/README.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Release signing](SIGNING.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Developer guide](docs/README.md) · [Privacy](docs/PRIVACY.md) · [Security](.github/SECURITY.md) · [Release signing](SIGNING.md) · [Contributing](.github/CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Third-party notices](docs/THIRD_PARTY_NOTICES.md)
 
 ## Credits
 
-Thanks to the maintainers and contributors of **youtube-dl-android**, **yt-dlp**, **FFmpeg/FFmpegKit**, **Xray/libv2ray**, AndroidX, Material Components, OkHttp, Room, Dagger, RxJava, Media3, ML Kit, and the other open-source projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Thanks to the maintainers and contributors of **youtube-dl-android**, **yt-dlp**, **FFmpeg/FFmpegKit**, **Xray/libv2ray**, AndroidX, Material Components, OkHttp, Room, Dagger, RxJava, Media3, ML Kit, and the other open-source projects listed in [THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 
 Special thanks to [alexch33/super-video-downloader](https://github.com/alexch33/super-video-downloader) for providing the open-source foundation and reference that SurfSave builds upon.
 

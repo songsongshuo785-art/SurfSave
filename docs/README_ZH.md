@@ -1,20 +1,20 @@
 # SurfSave
 
 <p align="center">
-  <img src="images/icon.png" width="96" alt="SurfSave">
+  <img src="../images/icon.png" width="96" alt="SurfSave">
 </p>
 
 <p align="center"><strong>Android 视频下载浏览器 —— 实时媒体检测、多引擎下载、播放器选择与画中画播放。</strong></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
+  <a href="../LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android-3DDC84.svg">
   <a href="https://github.com/songsongshuo785-art/SurfSave/releases"><img alt="Release" src="https://img.shields.io/github/v/release/songsongshuo785-art/SurfSave.svg"></a>
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg">
   <img alt="minSdk" src="https://img.shields.io/badge/minSdk-24-E63946.svg">
 </p>
 
-<p align="center"><a href="README.md">English</a> | <b>简体中文</b></p>
+<p align="center"><a href="../README.md">English</a> | <b>简体中文</b></p>
 
 > ⚠️ <strong>免责声明</strong>：本项目仅用于个人、研究、互操作及教育目的。使用者需自行遵守各网站的服务条款、版权法及当地法规，并承担相应责任。
 
@@ -111,21 +111,21 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 ## 截图
 
 <p align="center">
-  <img src="screenshots/screenshot_1.png" width="170" alt="浏览器首页">
-  <img src="screenshots/screenshot_2.png" width="170" alt="网页浏览与实时媒体检测">
-  <img src="screenshots/screenshot_3.png" width="170" alt="检索媒体详情">
-  <img src="screenshots/screenshot_4.png" width="170" alt="下载队列">
-  <img src="screenshots/screenshot_5.png" width="170" alt="视频库">
-  <img src="screenshots/screenshot_6.png" width="170" alt="标签页概览">
-  <img src="screenshots/screenshot_7.png" width="170" alt="设置">
-  <img src="screenshots/screenshot_8.png" width="340" alt="横屏播放">
+  <img src="../screenshots/screenshot_1.png" width="170" alt="浏览器首页">
+  <img src="../screenshots/screenshot_2.png" width="170" alt="网页浏览与实时媒体检测">
+  <img src="../screenshots/screenshot_3.png" width="170" alt="检索媒体详情">
+  <img src="../screenshots/screenshot_4.png" width="170" alt="下载队列">
+  <img src="../screenshots/screenshot_5.png" width="170" alt="视频库">
+  <img src="../screenshots/screenshot_6.png" width="170" alt="标签页概览">
+  <img src="../screenshots/screenshot_7.png" width="170" alt="设置">
+  <img src="../screenshots/screenshot_8.png" width="340" alt="横屏播放">
 </p>
 
 > 截图展示当前 SurfSave 界面；其中网页内容归相应内容提供方所有。
 
 ## 从源码构建
 
-源码构建需要 JDK 21、Android SDK、NDK `27.3.13750724`、Rust 1.98.0 和 Go 1.25.7（正式构建锁定该版本）。工具链选择、预构建库与离线操作见[原生构建指南](docs/native-build.md)。
+源码构建需要 JDK 21、Android SDK、NDK `27.3.13750724`、Rust 1.98.0 和 Go 1.25.7（正式构建锁定该版本）。工具链选择、预构建库与离线操作见[原生构建指南](native-build.md)。
 
 ```powershell
 # 快速诊断构建（跳过 Go/Xray 重新编译）
@@ -154,13 +154,13 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 `app/build/outputs/apk/release/app-arm64-v8a-release.apk`。不要直接把
 `assembleDiagnostic` 生成的 debuggable APK 当作用户测试包；二者不能混用。
 
-不可变制品、签名证书、SHA-256 校验和密钥恢复合同详见 [SIGNING.md](SIGNING.md)。单独推送标签不会再构建正式版本。
+不可变制品、签名证书、SHA-256 校验和密钥恢复合同详见 [SIGNING.md](../SIGNING.md)。单独推送标签不会再构建正式版本。
 
 > **项目标识**：应用名 `SurfSave`，applicationId `com.surfsave.browser`，Kotlin namespace `com.myAllVideoBrowser`。
 
 ## 文档
 
-[开发文档](docs/README.md) · [隐私说明](PRIVACY.md) · [安全说明](SECURITY.md) · [发布签名](SIGNING.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+[开发文档](README.md) · [隐私说明](PRIVACY.md) · [安全说明](../.github/SECURITY.md) · [发布签名](../SIGNING.md) · [贡献指南](../.github/CONTRIBUTING.md) · [更新日志](../CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 致谢
 
@@ -174,4 +174,4 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 
 ## 许可证
 
-GNU General Public License v3.0。详见 [LICENSE](LICENSE)。
+GNU General Public License v3.0。详见 [LICENSE](../LICENSE)。

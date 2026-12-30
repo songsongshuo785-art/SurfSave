@@ -1,15 +1,14 @@
-# Quality Guidelines
+# 质量与验收
 
 新增 Kotlin、Java 或布局代码时遵守[依赖方向与技术栈约定](native-build-and-boundaries.md)，执行 `scripts/check_architecture.py`。
 
-记录当前项目的质量门槛。
+## 界面回归
 
-迁移到新项目后，至少补充：
-
-- 必跑的 lint、type-check、单元测试、集成测试或脚本校验。
-- 变更范围较小时的最低验证要求。
-- 高风险变更的额外验证要求和回退方式。
-- 项目禁止的偷懒实现模式。
+- 保持浏览、下载、媒体库三个主入口。标签概览归属浏览器。下载页区分运行状态，媒体库区分空库和搜索无结果。媒体详情的文件大小和操作目标应跟随所选格式。
+- 沿用 Material 主题与共用控件。新增语义色同时检查日间和夜间资源，主要操作保留至少 48dp 触控区域。播放器控制层随 Media3 显隐，退出画中画后恢复，暂停时避免显示缓冲指示。
+- [SurfLayoutRenderTest](../../app/src/test/java/com/myAllVideoBrowser/ui/component/SurfLayoutRenderTest.kt) 用 Robolectric 覆盖中英文、亮暗主题、小屏、150% 字号和横屏。截图写入 `app/build/reports/surf-ui/`，即使指定了隔离构建目录也要检查这个位置。布局测试通过后，仍需在设备上验证网页播放、下载、解码和画中画。
+- [MovableContainerTest](../../app/src/test/java/com/myAllVideoBrowser/ui/component/widget/MovableContainerTest.kt) 检查媒体入口短按、长按拖动、取消和边缘停靠。窗口、方向或键盘变化时按可用空间重算位置，保留用户保存的高度比例。
+- [BrowserThumbnailPersistenceTest](../../app/src/test/java/com/myAllVideoBrowser/util/BrowserThumbnailPersistenceTest.kt) 检查标签缩略图异步写入。只在主线程采集画面，后台完成编码与写入，提交前核对标签、页面和位图身份，避免旧图覆盖新图。
 
 ## Android Browser UI Regression Checks
 
@@ -101,7 +100,7 @@
 - `app/build/outputs/apk/release/app-arm64-v8a-release.apk` 是唯一标准手机测试包；`app/build/outputs/apk/diagnostic/` 中的任何 APK 都不是等价入口，不得通过复制或改名冒充 release candidate。
 - `exportDiagnosticApks` 的输出文件名必须显式包含 `INTERNAL-DIAGNOSTIC`，控制台同时提示不得用于用户验收或发布；release candidate workflow 必须拒绝 `application-debuggable` 和缺少 V2 签名的 APK。
 - promotion 只能上传清单列出的五个 APK；公开前后都必须用 GitHub Release asset digest 与清单 SHA-256 比对。公开 Release 禁止覆盖，失败修复使用更高版本。
-- 公开文档至少覆盖 `README.md`、`PRIVACY.md`、`SECURITY.md`、`CONTRIBUTING.md`、`CHANGELOG.md` 和第三方声明。
+- 发布前从[英文首页](../../README.md)与[中文首页](../README_ZH.md)检查截图、语言切换和公开文档。两种语言都应能访问[隐私说明](../PRIVACY.md)、[安全说明](../../.github/SECURITY.md)、[贡献指南](../../.github/CONTRIBUTING.md)、[更新日志](../../CHANGELOG.md)、[签名说明](../../SIGNING.md)与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 - `.gitignore` 必须覆盖本地 AI 文件、构建缓存、APK/AAB、签名文件、crash/replay 日志和 debug 截图/日志。
 
 ### 4. Validation & Error Matrix

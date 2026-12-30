@@ -16,7 +16,20 @@
 | `gradle/`、根目录及 `app/` 的 Gradle 文件 | Wrapper、依赖版本与构建脚本。保留发布脚本读取的版本常量及其行格式 |
 | `scripts/`、`.github/scripts/`、`.github/workflows/` | 本地工具及其测试、候选校验、CI 和签名发布流程。正式发布见 [SIGNING.md](../../SIGNING.md) |
 | `images/`、`screenshots/`、`fastlane/metadata/android/` | README 图片、应用截图与商店元数据。用途不同，调整路径需检查所有引用 |
-| `docs/` | 开发指南与阶段报告。当前规范由[开发指南目录](index.md)导航，历史报告中的版本、输入和测量数据按当时状态保留 |
+| [docs/](../README.md) | 中文首页、隐私说明、第三方声明、[开发指南](index.md)与历史报告。贡献指南和安全说明放在 [GitHub 项目目录](../../.github/) |
+
+## 功能入口
+
+下表的类名从 [应用源码](../../app/src/main/java/com/myAllVideoBrowser/) 查找。底层依赖方向和界面控制器的边界见[分层约定](native-build-and-boundaries.md)。
+
+| 功能 | 从哪里开始查 |
+|---|---|
+| 浏览器和检测 | [WebTabFragment](../../app/src/main/java/com/myAllVideoBrowser/ui/main/home/browser/webTab/WebTabFragment.kt) 接入 WebView，脚本消息遵循 `BrowserBridgeContract`。`DetectionPageSession` 隔离页面，`DetectionVerificationScheduler` 调度验证，`DetectionCandidateMerger` 合并候选。站点适配在 `util/media/adapters/` |
+| 播放与下载 | [MediaSelection](../../app/src/main/java/com/myAllVideoBrowser/util/media/MediaSelection.kt) 以选中格式决定请求。入队时保存单格式快照，Worker 从 Room 恢复。见[选中格式与恢复](media-selection.md) |
+| 下载调度 | [DownloadQueueManager](../../app/src/main/java/com/myAllVideoBrowser/util/downloaders/DownloadQueueManager.kt) 调度任务，`DownloadExecutionWriter` 按执行令牌写入进度和终态。见[下载队列](download-queue.md) |
+| 播放器 | [PlayerMediaSession](../../app/src/main/java/com/myAllVideoBrowser/ui/main/player/PlayerMediaSession.kt) 管理播放会话。地址刷新、进度和显示状态分别由 `PlayerUrlRefresh`、`PlaybackPositionSession`、`PlayerPresentation` 处理 |
+| 设置 | [SettingsCatalog](../../app/src/main/java/com/myAllVideoBrowser/ui/main/settings/SettingsCatalog.kt) 管理分组、搜索与可见性。偏好读写位于 `util/preferences/` |
+| 迁移 | [MigrationManager](../../app/src/main/java/com/myAllVideoBrowser/migration/MigrationManager.kt) 处理迁移流程。Room 旧库的 v4 冲突及缺少 v6、v7、v12 原始快照的限制见[迁移指南](data-migration.md) |
 
 ## 本地构建与回收
 
