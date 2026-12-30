@@ -160,7 +160,7 @@ SurfSave也是我Vibe Coding尝试的一个项目。当前各方各面略显粗�
 
 ## 文档
 
-[隐私说明](PRIVACY.md) · [安全说明](SECURITY.md) · [发布签名](SIGNING.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+[开发文档](docs/README.md) · [隐私说明](PRIVACY.md) · [安全说明](SECURITY.md) · [发布签名](SIGNING.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 致谢
 

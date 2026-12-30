@@ -1,6 +1,6 @@
-# PROJECTWIKI.md
+# SurfSave 项目说明
 
-> SurfSave 项目知识库 —— 唯一可信文档源（SSOT）。
+> [开发文档](docs/README.md) · [仓库目录](docs/project-guidelines/directory-structure.md) · [签名与发布](SIGNING.md)
 > 当前源码版本：v0.8.35，最后更新：2026-11-13（内容拦截、网页文件下载与下载历史、存储迁移与媒体库多选、平板导航栏、播放器手势与地址栏三态模型）。
 
 ## 1. 项目概述
@@ -14,7 +14,7 @@
 
 ## 2. 架构设计
 
-SurfSave 采用典型的 Android 分层架构：
+Gradle 只包含一个 `:app` 模块。下图表示模块内的职责分工。
 
 ```mermaid
 flowchart TD
@@ -47,21 +47,19 @@ flowchart TD
     F --> K
 ```
 
-- **UI 层**：`ui.main.*` 下按功能模块组织（`home`、`progress`、`video`、`player`、`settings` 等）。
-- **数据层**：Room 负责历史、进度、配置；Retrofit + OkHttp 负责远程配置；SharedPref 负责用户设置。
-- **依赖注入**：Dagger 2 + Hilt-style 模块。
-- **媒体处理**：WebView 拦截请求做媒体检测；yt-dlp / FFmpegKit 处理解析与转码；Go 库提供代理能力。
+- `ui/main/` 按浏览器、进度、视频库、播放器和设置分组。新控制器通过接口和状态协作，避免直接持有 Fragment 或 ViewBinding。
+- Room 保存任务、媒体与历史记录。设置通过偏好接口管理。Dagger 2 负责依赖装配。
+- WebView 请求观察和页面脚本共同提供媒体候选。站点适配器在 `util/media/adapters/`，代理库由 Go 编译，内容拦截引擎由 Rust 编译。
 
 ## 3. 架构决策记录（ADR）
 
-- **目录**：`docs/adr/`
-- **模板**：MADR
-- **现有 ADR**：
-  - 暂无已归档 ADR，后续逐步补充。
-- **待补充 ADR**：
-  - 选择 XML + DataBinding 而非 Jetpack Compose 的原因与迁移策略。
-  - 媒体检测由 WebView 请求拦截而非注入 JS 的方案。
-  - 代理库使用 Xray / libv2ray 而非直接集成 v2rayNG 的方案。
+| 范围 | 当前决策 |
+|---|---|
+| 依赖与构建 | [原生构建隔离与依赖方向](docs/project-guidelines/native-build-and-boundaries.md)规定预编译输入、源码生成和界面依赖边界 |
+| 浏览器 | [页面会话与脚本桥](docs/project-guidelines/android-browser-contracts.md)约束跨页面回调及站点适配 |
+| 媒体 | [选中格式](docs/project-guidelines/media-selection.md)决定播放与入队策略。重启时从 Room 的任务快照恢复 |
+| 下载 | [队列和断点](docs/project-guidelines/download-queue.md)约束执行令牌、状态写入和分轨恢复 |
+| 模块与包体 | [模块测量](docs/refactoring-r6-modules.md)和[包体实验](docs/refactoring-r7-size.md)支持保留单模块和现有正式构建设置 |
 
 ## 4. 设计决策 & 技术债务
 
@@ -96,7 +94,7 @@ flowchart TD
 - **资源治理**：`sx_*` 系列 drawable 原地换肤（布局零改动），删除 6 个零引用 `surf_*` 重复件；`surf_video_placeholder`（对角渐变）替换 `ic_video_24dp` 占位。
 
 
-## 5. 模块文档
+## 5. 功能包与入口
 
 ### `ui.main.home`
 - **职责**：主 Activity、底部导航、浏览器容器。
@@ -107,13 +105,13 @@ flowchart TD
 ### `ui.main.home.browser`
 - **职责**：WebView 浏览器、媒体检测、标签页管理。
 - **入口**：`BrowserFragment.kt`、`WebTabFragment.kt`
-- **关键类型**：`CustomWebViewClient`、`WebViewMediaController`、`BrowserRequestInspector`
-- **风险**：媒体检测逻辑与 WebView 请求拦截强耦合，站点变更容易失效。
+- `CustomWebViewClient` 和 `MediaRequestInspector` 观察请求。脚本事件遵循 `BrowserBridgeContract`。
+- `DetectionPageSession`、`DetectionVerificationScheduler` 与 `DetectionCandidateMerger` 分别处理页面代次、验证调度和候选合并。
 
 ### `ui.main.progress`
 - **职责**：下载中任务列表。
 - **入口**：`ProgressFragment.kt`、`ProgressViewModel.kt`
-- **关键类型**：`ProgressAdapter`、`ProgressInfo`
+- `ProgressAdapter` 展示任务状态。调度与执行分别由 `DownloadQueueManager` 和 Worker 处理，`DownloadExecutionWriter` 按令牌写入进度和终态。
 
 ### `ui.main.video`
 - **职责**：已下载视频库。
@@ -123,12 +121,12 @@ flowchart TD
 ### `ui.main.player`
 - **职责**：视频播放、画中画、手势控制。
 - **入口**：`VideoPlayerActivity.kt`、`VideoPlayerFragment.kt`
-- **关键类型**：`VideoPlayerViewModel`、`PipHelper`、`VideoGeometry`
+- `PlayerMediaSession` 管理播放会话，`PlayerUrlRefresh` 处理地址刷新，`PlaybackPositionSession` 处理进度，`PlayerPresentation` 管理展示状态。
 
 ### `ui.main.settings`
 - **职责**：应用设置。
 - **入口**：`SettingsFragment.kt`
-- **风险**：布局文件过大，需逐步组件化/RecyclerView 化。
+- `SettingsCatalog` 汇总行分组、搜索词和可见性，偏好读写按职责拆分。
 
 ## 6. API 手册
 
@@ -156,7 +154,7 @@ flowchart LR
     (in-memory)"] -->|from| ProgressInfo
 ```
 
-- 完整 Room schema 见 `app/schemas/` 目录。
+- [Room 历史结构](app/schemas/)按数据库类名分目录。v6、v7、v12 缺少原始快照，v4 的 `order` 列冲突见 [R0 记录](docs/refactoring-r0-baseline.md)。
 
 ## 8. 核心流程
 
@@ -168,17 +166,17 @@ sequenceDiagram
     participant U as 用户
     participant B as BrowserFragment
     participant D as Detector
-    participant P as ProgressFragment
+    participant P as 下载队列与 Worker
     participant V as VideoFragment
     participant Pl as Player
 
     U->>B: 浏览网页
-    B->>D: 拦截媒体请求
+    B->>D: 提交请求和脚本事件
     D-->>B: 发现视频
     B->>U: 显示检测 Chip
     U->>B: 选择格式并下载
-    B->>P: 加入下载队列
-    P->>P: 下载完成
+    B->>P: 按选中格式保存任务并入队
+    P->>P: 校验执行令牌并提交下载结果
     P-->>V: 刷新视频库
     U->>V: 点击播放
     V->>Pl: 启动播放器
@@ -195,7 +193,7 @@ sequenceDiagram
 
 ## 10. 维护建议
 
-- **构建**：使用 `SKIP_GO_BUILD=true` 跳过 Go 库编译以加快日常 UI 调试；正式发布前必须完整构建。
+- 快速构建使用 `-PSKIP_GO_BUILD=true` 校验 Git 中的四个 Go 库，仍需编译 Rust。无 Go 和 Rust 的开发环境可用[完整离线制品](docs/native-build.md)。正式候选从源码构建。
 - **发布**：使用 `Build-ReleaseCandidate.ps1` 在 GitHub 只构建一次正式签名候选，候选下载到既有 `app/build/outputs/apk/release/` 验收；通过后用 `Publish-ReleaseCandidate.ps1` 按清单和 SHA-256 原样晋级，禁止标签触发二次构建。
 - **测试**：运行 `testDiagnosticUnitTest` 与 `lintDiagnostic` 作为回归闸门。
 - **UI 变更**：任何布局/主题变更必须同步更新 `PROJECTWIKI.md` 设计系统章节与 `CHANGELOG.md`。
@@ -215,13 +213,7 @@ sequenceDiagram
 | PiP | Picture-in-Picture，画中画 |
 | FAB | Floating Action Button |
 | ADR | Architecture Decision Record |
-| SSOT | Single Source of Truth，唯一可信源 |
 
 ## 12. 变更日志
 
-- 详细变更参见 `CHANGELOG.md`。
-- 本节仅保留指向 `CHANGELOG.md` 的双向链接：`[CHANGELOG](CHANGELOG.md)`。
-
----
-
-*说明：本文件按项目 CLAUDE.md 的`项目知识库内容结构与生成规则统一模板`创建，随代码变更持续增量更新。*
+版本变更见 [CHANGELOG.md](CHANGELOG.md)。

@@ -157,7 +157,7 @@ See [SIGNING.md](SIGNING.md) for the immutable artifact, certificate, digest, an
 
 ## Documentation
 
-[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Release signing](SIGNING.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Developer guide](docs/README.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Release signing](SIGNING.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 ## Credits
 

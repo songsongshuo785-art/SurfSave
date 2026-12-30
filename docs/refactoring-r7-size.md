@@ -98,13 +98,15 @@ foreach ($name in $cases.Keys) {
 }
 ```
 
-下面对照 ARM64。将 `r7-keep` 改成 `r7-resources` 可复核资源裁剪组。使用原规则组时，契约检查应返回非零并输出差异。检查可调试组时使用相应的 `r7-debug-control` 基线。可以省略 `--previous` 单独核对本次 R8 影响。对照的旧 APK 需要先独立验证签名和哈希。
+下面对照 ARM64。将 `r7-keep` 改成 `r7-resources` 可复核资源裁剪组。使用原规则组时，契约检查应返回非零并输出差异。检查可调试组时使用相应的 `r7-debug-control` 基线。只核对 R8 影响时，省略 `--previous $old` 即可。
+
+若要同时核对旧版，请从 [v0.8.35 发布页](https://github.com/songsongshuo785-art/SurfSave/releases/tag/v0.8.35) 取得 ARM64 包，单独放到下方 `$old` 指向的位置。按 [SIGNING.md](../SIGNING.md) 验证签名，并核对 SHA-256 为 `339c7ecd80415d338e2e772dbac5a838f1fa43f09fdfcc92ec38f2cc33a59f68`。不要把旧包放入正式候选目录。
 
 ```powershell
 $base = 'tmp/r7-control/app/build/outputs/apk/diagnostic/app-arm64-v8a-diagnostic.apk'
 $out = 'tmp/r7-keep/app/build/outputs'
 $apk = "$out/apk/diagnostic/app-arm64-v8a-diagnostic.apk"
-$old = 'app/build/outputs/apk/release/app-arm64-v8a-release.apk'
+$old = 'tmp/r7-reference/v0.8.35/app-arm64-v8a-release.apk'
 $aapt2 = "$env:ANDROID_HOME/build-tools/36.0.0/aapt2.exe"
 $readelf = "$env:ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe"
 python -B -X utf8 scripts/report_apk_size.py $apk --reference $base --aapt2 $aapt2 --readelf $readelf

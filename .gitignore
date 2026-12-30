@@ -12,6 +12,7 @@ build/
 release/
 captures/*
 tmp/
+/SurfSave-archives/
 android-sdk-root/
 .externalNativeBuild
 /app/src/main/rust/**/target/

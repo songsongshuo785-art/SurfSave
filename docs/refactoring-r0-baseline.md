@@ -4,6 +4,8 @@
 
 R0 记录重构前的可复现状态。源码检查点包含四轮 HLS 修复，v0.8.35 正式候选来自 `06a3c81`。本文后半部分为待实施的设计。真机指标与站点端到端结果保留为待测，不能用单测、桌面编译或 APK 结构校验代填。
 
+> 本文记录 R0 时的状态。R1a 已隔离 Go 构建输出。准备 v0.8.36 时恢复了四份 Git 库，移除已核对的旧开发库副本，保留来源与摘要。旧开发机二进制无法从 Git 原样取回。现行流程见[原生构建指南](native-build.md)和[目录约定](project-guidelines/directory-structure.md)。
+
 ## 1. 版本边界与原生库
 
 | 提交 | 可回溯的内容 |
@@ -18,7 +20,7 @@ R0 记录重构前的可复现状态。源码检查点包含四轮 HLS 修复，
 
 ### 四个 libgojni.so 的来源
 
-归档前的开发机库与构建前哈希、`app/build/generated/go_build/<abi>/` 以及旧版各 ABI Diagnostic APK 的库逐一相同。四个文件共 127,168,804 B。下表为 SHA-256 前 12 位，完整值与逐文件恢复说明分别保存在仓库外的 `sha256.json` 和 `provenance.md`。本地归档和运行日志不进入 Git。
+归档前的开发机库与构建前哈希、`app/build/generated/go_build/<abi>/` 以及旧版各 ABI Diagnostic APK 的库逐一相同。四个文件共 127,168,804 B。下表为 SHA-256 前 12 位，完整指纹见[预构建库清单](../gradle/go-prebuilt.sha256)。当时的 `sha256.json` 和 `provenance.md` 随本机历史报告保留。本地归档和运行日志不进入 Git。
 
 | ABI | 本地保全副本 | Git 检查点 | 本地字节数 |
 |---|---|---|---:|
@@ -31,7 +33,7 @@ R0 记录重构前的可复现状态。源码检查点包含四轮 HLS 修复，
 
 ### 构建与发布的已知约束
 
-- [Gradle](../app/build.gradle.kts) 当前在 Go 编译后将文件写回受跟踪的 `src/main/jniLibs`，`exportDiagnosticApks` 的收尾任务会执行 Git 恢复。导出任务还会拒绝跳过 Go。工作区含本地原生库改动时，避免使用此导出流程。
+- [当时的构建脚本](https://github.com/songsongshuo785-art/SurfSave/blob/02c92f39cc4d29a5045305a175c9bda3f2c6ba5d/app/build.gradle.kts) 在 Go 编译后将文件写回受跟踪的 `src/main/jniLibs`，`exportDiagnosticApks` 的收尾任务会执行 Git 恢复。导出任务还会拒绝跳过 Go。工作区含本地原生库改动时，避免使用此导出流程。
 - 依赖准备也会写入 `go.mod`、重建 `go.sum` 与 `vendor/`。3,394 个已跟踪的 vendor 文件共 34,239,938 B，编译使用 `-mod=vendor`。后续先隔离生成路径，保留原始依赖和模块声明供比对。
 - [Actions 候选任务 43429696223](https://github.com/songsongshuo785-art/SurfSave/actions/runs/43429696223/job/131899824886) 的步骤 9 安装 Go 1.25.7，步骤 10 记录 `Verifying Go executable: /usr/bin/go` 及 Go 1.26.11。Gradle 在 PATH 前探测固定系统路径。R1a 统一解析显式配置与 PATH，校验和构建复用同一可执行文件，并检查产物中的实际版本。
 - [候选工作流](../.github/workflows/release-candidate.yml) 以 awk 解析当前 `val baseVersionName = "..."` 和 `val baseVersionCode = ...`，还会从上一标签中读取版本码。[本地入口](../scripts/Build-ReleaseCandidate.ps1) 要求受跟踪文件干净、main 与远端一致，并直接解析版本名。保留常量的位置、语法及历史标签兼容。版本码仍须高于历史上限及源码提交时间戳。
